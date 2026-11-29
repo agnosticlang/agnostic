@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package limits
+
+pub const Base = 2
+const factor = 2
+
+pub func Double(x int) int {
+    return x * factor
+}

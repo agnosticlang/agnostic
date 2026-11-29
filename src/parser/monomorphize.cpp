@@ -4,6 +4,8 @@
 #include "parser/comptime_eval.hpp"
 
 #include <cctype>
+#include <cstdint>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -12,11 +14,8 @@ namespace agn::parser {
 namespace {
 
 using Subst = std::unordered_map<std::string, std::string>;
-using ValueSubst = std::unordered_map<std::string, ComptimeValue>;
-
 struct GenSubst {
     const Subst* types = nullptr;
-    const ValueSubst* values = nullptr;
 };
 
 struct GenericArg {
@@ -30,6 +29,13 @@ struct SourcePos {
     size_t line = 0;
     size_t column = 0;
 };
+
+struct Constant {
+    ComptimeValue value;
+    std::string type;
+};
+
+using ConstScope = std::unordered_map<std::string, std::optional<Constant>>;
 
 struct MonoState {
     std::unordered_map<std::string, ast::StructDecl> templates;
@@ -47,6 +53,11 @@ struct MonoState {
     std::string targetArch;
     std::string memMode;
 
+    std::vector<ConstScope> scopes;
+    ConstScope globals;
+    std::unordered_map<std::string, ConstScope> moduleConsts;
+    std::unordered_map<std::string, ConstScope> moduleExports;
+
     SourcePos pos;
     std::vector<TypeError> errors;
 };
@@ -55,10 +66,64 @@ void addError(MonoState& st, std::string message) {
     st.errors.push_back(TypeError{std::move(message), st.pos.location, st.pos.line, st.pos.column});
 }
 
+const Constant* findConstant(const MonoState& st, const std::string& name) {
+    for (auto it = st.scopes.rbegin(); it != st.scopes.rend(); ++it) {
+        auto found = it->find(name);
+        if (found != it->end()) return found->second ? &*found->second : nullptr;
+    }
+    return nullptr;
+}
+
+bool isLocalName(const MonoState& st, const std::string& name) {
+    for (size_t i = 1; i < st.scopes.size(); i++) {
+        if (st.scopes[i].count(name)) return true;
+    }
+    return false;
+}
+
+void shadow(MonoState& st, const std::string& name) {
+    if (!st.scopes.empty()) st.scopes.back()[name] = std::nullopt;
+}
+
+ast::Expression literalOf(const ComptimeValue& value) {
+    switch (value.kind) {
+        case ComptimeValue::Kind::F64: return ast::Expression{ast::FloatExpr{value.f}};
+        case ComptimeValue::Kind::Bool: return ast::Expression{ast::BoolExpr{value.b}};
+        case ComptimeValue::Kind::String: return ast::Expression{ast::StringExpr{value.s}};
+        default: return ast::Expression{ast::NumberExpr{value.i}};
+    }
+}
+
+ast::Expression constantExpr(const Constant& constant) {
+    ast::Expression literal = literalOf(constant.value);
+    if (constant.type.empty()) return literal;
+    return ast::Expression{ast::CastExpr{std::make_unique<ast::Expression>(std::move(literal)), constant.type}};
+}
+
+std::string checkConstantType(const std::string& type, const ComptimeValue& value) {
+    using Kind = ComptimeValue::Kind;
+    if (type.empty()) return "";
+    if (type == "bool") return value.kind == Kind::Bool ? "" : "value is not a bool";
+    if (type == "string") return value.kind == Kind::String ? "" : "value is not a string";
+    if (type == "f64" || type == "float") return value.isNumeric() ? "" : "value is not a number";
+    if (value.kind != Kind::I64) return "value is not an integer";
+    int64_t v = value.i;
+    bool fits = false;
+    if (type == "i64" || type == "int") fits = true;
+    else if (type == "i32") fits = v >= INT32_MIN && v <= INT32_MAX;
+    else if (type == "i8") fits = v >= INT8_MIN && v <= INT8_MAX;
+    else if (type == "u64") fits = v >= 0;
+    else if (type == "u32") fits = v >= 0 && v <= UINT32_MAX;
+    else if (type == "u8") fits = v >= 0 && v <= UINT8_MAX;
+    else return "constants must have a numeric, bool, or string type";
+    return fits ? "" : std::to_string(v) + " does not fit in " + type;
+}
+
 std::string rewriteTypeString(const std::string& s, MonoState& st, const Subst* subst);
 void rewriteStmt(ast::Statement& s, MonoState& st, const GenSubst& subst);
 void rewriteExpr(ast::Expression& e, MonoState& st, const GenSubst& subst);
 std::string instantiateFunction(const std::string& name, const std::vector<GenericArg>& args, MonoState& st);
+void rewriteBlock(std::vector<ast::Statement>& body, MonoState& st, const GenSubst& subst);
 
 ast::Expression cloneExpr(const ast::Expression& e);
 ast::Statement cloneStmt(const ast::Statement& s);
@@ -230,7 +295,8 @@ ast::Statement cloneStmt(const ast::Statement& s) {
                 ast::ComptimeStmt copy;
                 copy.body = cloneStmts(node.body);
                 out.node = std::move(copy);
-            } else if constexpr (std::is_same_v<T, ast::BreakStmt> || std::is_same_v<T, ast::ContinueStmt>) {
+            } else if constexpr (std::is_same_v<T, ast::BreakStmt> || std::is_same_v<T, ast::ContinueStmt> ||
+                                 std::is_same_v<T, ast::ConstDecl>) {
                 out.node = node;
             }
         },
@@ -254,6 +320,31 @@ std::string argKey(const GenericArg& a) {
         case ComptimeValue::Kind::Void: return "void";
     }
     return "";
+}
+
+std::optional<Constant> evaluateConstant(ast::ConstDecl& decl, MonoState& st) {
+    st.pos.line = decl.line;
+    st.pos.column = decl.column;
+    rewriteExpr(*decl.value, st, GenSubst{});
+    ComptimeEvaluator evaluator(*st.program, st.targetOs, st.targetArch, st.memMode);
+    auto value = evaluator.eval(*decl.value);
+    if (!value || value->kind == ComptimeValue::Kind::Void) {
+        addError(st, "constant '" + decl.name + "' must have a compile-time value: " + evaluator.lastError());
+        return std::nullopt;
+    }
+    std::string problem = checkConstantType(decl.type, *value);
+    if (!problem.empty()) {
+        addError(st, "constant '" + decl.name + "': " + problem);
+        return std::nullopt;
+    }
+    if (decl.type == "f64" || decl.type == "float") value = ComptimeValue::makeF64(value->asDouble());
+    return Constant{*value, decl.type};
+}
+
+void rewriteBlock(std::vector<ast::Statement>& body, MonoState& st, const GenSubst& subst) {
+    st.scopes.emplace_back();
+    for (auto& s : body) rewriteStmt(s, st, subst);
+    st.scopes.pop_back();
 }
 
 std::string instantiate(const std::string& name, const std::vector<std::string>& args, MonoState& st) {
@@ -351,15 +442,37 @@ std::string rewriteTypeString(const std::string& s, MonoState& st, const Subst* 
 void rewriteStmt(ast::Statement& s, MonoState& st, const GenSubst& subst) {
     st.pos.line = s.line;
     st.pos.column = s.column;
+    if (auto* decl = std::get_if<ast::ConstDecl>(&s.node)) {
+        ast::ConstDecl copy = *decl;
+        auto literal = std::make_shared<ast::Expression>(cloneExpr(*copy.value));
+        copy.value = literal;
+        auto constant = evaluateConstant(copy, st);
+        st.scopes.back()[copy.name] = constant;
+        s.node = ast::ComptimeStmt{};
+        return;
+    }
     std::visit(
         [&](auto& node) {
             using T = std::decay_t<decltype(node)>;
             if constexpr (std::is_same_v<T, ast::VarDeclStmt>) {
                 if (!node.varType.empty()) node.varType = rewriteTypeString(node.varType, st, subst.types);
                 if (node.value) rewriteExpr(*node.value, st, subst);
+                shadow(st, node.name);
             } else if constexpr (std::is_same_v<T, ast::ArrayDeclStmt>) {
                 node.elementType = rewriteTypeString(node.elementType, st, subst.types);
+                if (!node.sizeName.empty()) {
+                    const Constant* size = findConstant(st, node.sizeName);
+                    if (!size || size->value.kind != ComptimeValue::Kind::I64 || size->value.i <= 0) {
+                        addError(st, "size of array '" + node.name + "' must be a positive integer constant, got '" +
+                                         node.sizeName + "'");
+                    } else {
+                        node.size = static_cast<size_t>(size->value.i);
+                        node.sizeName.clear();
+                    }
+                }
+                shadow(st, node.name);
             } else if constexpr (std::is_same_v<T, ast::AssignmentStmt>) {
+                if (findConstant(st, node.name)) addError(st, "cannot assign to constant '" + node.name + "'");
                 rewriteExpr(node.value, st, subst);
             } else if constexpr (std::is_same_v<T, ast::ArrayAssignmentStmt>) {
                 rewriteExpr(node.index, st, subst);
@@ -372,12 +485,11 @@ void rewriteStmt(ast::Statement& s, MonoState& st, const GenSubst& subst) {
                 rewriteExpr(node.value, st, subst);
             } else if constexpr (std::is_same_v<T, ast::IfStmt>) {
                 rewriteExpr(node.condition, st, subst);
-                for (auto& s2 : node.thenBody) rewriteStmt(s2, st, subst);
-                if (node.elseBody)
-                    for (auto& s2 : *node.elseBody) rewriteStmt(s2, st, subst);
+                rewriteBlock(node.thenBody, st, subst);
+                if (node.elseBody) rewriteBlock(*node.elseBody, st, subst);
             } else if constexpr (std::is_same_v<T, ast::ForStmt>) {
                 if (node.condition) rewriteExpr(*node.condition, st, subst);
-                for (auto& s2 : node.body) rewriteStmt(s2, st, subst);
+                rewriteBlock(node.body, st, subst);
             } else if constexpr (std::is_same_v<T, ast::ReturnStmt>) {
                 if (node.value) rewriteExpr(*node.value, st, subst);
             } else if constexpr (std::is_same_v<T, ast::ExpressionStmt>) {
@@ -389,25 +501,38 @@ void rewriteStmt(ast::Statement& s, MonoState& st, const GenSubst& subst) {
         s.node);
 }
 
+bool replaceConstant(ast::Expression& e, MonoState& st) {
+    if (auto* ident = std::get_if<ast::IdentifierExpr>(&e.node)) {
+        const Constant* constant = findConstant(st, ident->name);
+        if (!constant) return false;
+        e = constantExpr(*constant);
+        return true;
+    }
+    auto* access = std::get_if<ast::FieldAccessExpr>(&e.node);
+    if (!access) return false;
+    auto* object = std::get_if<ast::IdentifierExpr>(&access->object->node);
+    if (!object || isLocalName(st, object->name)) return false;
+    auto module = st.moduleExports.find(object->name);
+    if (module == st.moduleExports.end()) return false;
+    auto found = module->second.find(access->field);
+    if (found == module->second.end() || !found->second) return false;
+    e = constantExpr(*found->second);
+    return true;
+}
+
 void rewriteExpr(ast::Expression& e, MonoState& st, const GenSubst& subst) {
+    if (replaceConstant(e, st)) return;
+    if (auto* address = std::get_if<ast::AddressOfExpr>(&e.node)) {
+        auto* ident = std::get_if<ast::IdentifierExpr>(&address->operand->node);
+        if (ident && findConstant(st, ident->name)) {
+            addError(st, "cannot take the address of constant '" + ident->name + "'");
+            return;
+        }
+    }
     std::visit(
         [&](auto& node) {
             using T = std::decay_t<decltype(node)>;
-            if constexpr (std::is_same_v<T, ast::IdentifierExpr>) {
-                if (subst.values) {
-                    auto it = subst.values->find(node.name);
-                    if (it != subst.values->end()) {
-                        const ComptimeValue& v = it->second;
-                        switch (v.kind) {
-                            case ComptimeValue::Kind::I64: e.node = ast::NumberExpr{v.i}; return;
-                            case ComptimeValue::Kind::F64: e.node = ast::FloatExpr{v.f}; return;
-                            case ComptimeValue::Kind::Bool: e.node = ast::BoolExpr{v.b}; return;
-                            case ComptimeValue::Kind::String: e.node = ast::StringExpr{v.s}; return;
-                            case ComptimeValue::Kind::Void: break;
-                        }
-                    }
-                }
-            } else if constexpr (std::is_same_v<T, ast::BinaryExpr>) {
+            if constexpr (std::is_same_v<T, ast::BinaryExpr>) {
                 rewriteExpr(*node.left, st, subst);
                 rewriteExpr(*node.right, st, subst);
             } else if constexpr (std::is_same_v<T, ast::UnaryExpr>) {
@@ -473,7 +598,10 @@ void rewriteExpr(ast::Expression& e, MonoState& st, const GenSubst& subst) {
             } else if constexpr (std::is_same_v<T, ast::FunctionLiteralExpr>) {
                 for (auto& p : node.params) p.type = rewriteTypeString(p.type, st, subst.types);
                 node.returnType = rewriteTypeString(node.returnType, st, subst.types);
+                st.scopes.emplace_back();
+                for (auto& p : node.params) shadow(st, p.name);
                 for (auto& s2 : node.body) rewriteStmt(s2, st, subst);
+                st.scopes.pop_back();
             } else if constexpr (std::is_same_v<T, ast::StructLiteralExpr>) {
                 node.structName = rewriteTypeString(node.structName, st, subst.types);
                 for (auto& [fname, fexpr] : node.fields) rewriteExpr(fexpr, st, subst);
@@ -513,12 +641,12 @@ std::string instantiateFunction(const std::string& name, const std::vector<Gener
     }
 
     Subst typeSubst;
-    ValueSubst valueSubst;
+    ConstScope values = st.globals;
     for (size_t i = 0; i < comptimeParams.size(); i++) {
         if (args[i].isType) typeSubst[comptimeParams[i]->name] = args[i].typeName;
-        else valueSubst[comptimeParams[i]->name] = args[i].value;
+        else values[comptimeParams[i]->name] = Constant{args[i].value, ""};
     }
-    GenSubst subst{&typeSubst, &valueSubst};
+    GenSubst subst{&typeSubst};
 
     st.inProgressFns.insert(mangled);
     SourcePos savedPos = st.pos;
@@ -536,7 +664,11 @@ std::string instantiateFunction(const std::string& name, const std::vector<Gener
     }
     concrete.returnType = rewriteTypeString(tmpl.returnType, st, subst.types);
     concrete.body = cloneStmts(tmpl.body);
+    auto callerScopes = std::move(st.scopes);
+    st.scopes = {std::move(values), ConstScope{}};
+    for (auto& p : concrete.params) shadow(st, p.name);
     for (auto& s : concrete.body) rewriteStmt(s, st, subst);
+    st.scopes = std::move(callerScopes);
     st.pos = savedPos;
 
     st.inProgressFns.erase(mangled);
@@ -545,13 +677,26 @@ std::string instantiateFunction(const std::string& name, const std::vector<Gener
     return mangled;
 }
 
-void rewriteFunction(ast::Function& f, MonoState& st) {
+void rewriteFunction(ast::Function& f, MonoState& st, const ConstScope& visible) {
     st.pos = SourcePos{f.name, f.line, f.column};
     GenSubst subst{};
     if (f.receiver) f.receiver->type = rewriteTypeString(f.receiver->type, st, subst.types);
     for (auto& p : f.params) p.type = rewriteTypeString(p.type, st, subst.types);
     f.returnType = rewriteTypeString(f.returnType, st, subst.types);
+    st.scopes = {visible, ConstScope{}};
+    if (f.receiver) shadow(st, f.receiver->name);
+    for (auto& p : f.params) shadow(st, p.name);
     for (auto& s : f.body) rewriteStmt(s, st, subst);
+}
+
+void declareConstants(std::vector<ast::ConstDecl>& decls, ConstScope& scope, MonoState& st, const std::string& where) {
+    for (auto& decl : decls) {
+        st.scopes = {scope};
+        st.pos = SourcePos{where, decl.line, decl.column};
+        if (scope.count(decl.name)) addError(st, "constant '" + decl.name + "' declared more than once");
+        auto constant = evaluateConstant(decl, st);
+        scope[decl.name] = constant;
+    }
 }
 
 } // namespace
@@ -563,6 +708,15 @@ std::vector<TypeError> monomorphizeGenerics(ast::Program& program, const std::st
     st.targetOs = targetOs;
     st.targetArch = targetArch;
     st.memMode = memMode;
+
+    for (auto& [modName, mod] : program.modules) {
+        declareConstants(mod.consts, st.moduleConsts[modName], st, modName);
+        for (auto& decl : mod.consts) {
+            if (decl.isExported) st.moduleExports[modName][decl.name] = st.moduleConsts[modName][decl.name];
+        }
+    }
+    declareConstants(program.consts, st.globals, st, "global");
+    st.scopes.clear();
 
     std::vector<ast::StructDecl> concrete;
     for (auto& s : program.structs) {
@@ -596,9 +750,9 @@ std::vector<TypeError> monomorphizeGenerics(ast::Program& program, const std::st
     }
     program.functions = std::move(concreteFns);
 
-    for (auto& f : program.functions) rewriteFunction(f, st);
+    for (auto& f : program.functions) rewriteFunction(f, st, st.globals);
     for (auto& [modName, mod] : program.modules) {
-        for (auto& f : mod.functions) rewriteFunction(f, st);
+        for (auto& f : mod.functions) rewriteFunction(f, st, st.moduleConsts[modName]);
     }
 
     for (auto& s : st.newStructs) program.structs.push_back(std::move(s));

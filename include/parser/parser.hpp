@@ -26,6 +26,9 @@ private:
     void expect(lexer::TokenKind kind);
     [[noreturn]] void error(const std::string& message) const;
 
+    bool isWord(size_t offset, const char* word) const;
+    bool startsConstDecl(size_t offset) const;
+    ast::ConstDecl parseConstDecl();
     ast::Function parseFunction();
     ast::StructDecl parseStructDecl();
     std::vector<ast::Parameter> parseParamList();

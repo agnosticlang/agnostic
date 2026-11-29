@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+import "limits"
+
+const SIZE = 4
+const BIG = SIZE * 10 + limits.Base
+const BYTE u8 = 200
+const NAME string = "agn"
+
+func fill(comptime N int) int {
+    var buf [N]i64
+    var i int = 0
+    for i < N {
+        buf[i] = i
+        i = i + 1
+    }
+    return buf[N - 1]
+}
+
+func main() {
+    var a [SIZE]i64
+    a[SIZE - 1] = 7
+    stdio.Println(a[3])
+    stdio.Println(BIG)
+    stdio.Println(BYTE as int)
+    stdio.PrintlnStr(NAME)
+    const LOCAL = SIZE * 2
+    stdio.Println(fill(LOCAL))
+    var f func(int) int = func(SIZE int) int {
+        return SIZE + 1
+    }
+    stdio.Println(f(1))
+    stdio.Println(limits.Double(5))
+}

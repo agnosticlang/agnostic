@@ -122,6 +122,7 @@ void loadModules(agn::ast::Program& program, ModuleLoader& loader) {
         agn::ast::Module mod;
         mod.name = imp.path;
         mod.functions = std::move(modProgram.functions);
+        mod.consts = std::move(modProgram.consts);
         program.modules[imp.path] = std::move(mod);
     }
 }

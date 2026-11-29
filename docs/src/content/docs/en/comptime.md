@@ -134,6 +134,5 @@ func scaleAndAdd(comptime T type, comptime factor int, x T) T {
 }
 ```
 
-Not supported yet: comptime parameters on methods (functions with a receiver), using a comptime value in a
-type position (a comptime-sized array), and inferring the type argument from a regular argument instead of
+Not supported yet: comptime parameters on methods (functions with a receiver), inferring the type argument from a regular argument instead of
 passing it explicitly.

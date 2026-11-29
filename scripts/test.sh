@@ -232,6 +232,8 @@ expect_gcc_run numeric_conversions "scripts/testdata/numeric_conversions_test.ag
 
 expect_llvm_run module_structs "scripts/testdata/modules/module_structs_test.agn" "5"
 expect_gcc_run module_structs "scripts/testdata/modules/module_structs_test.agn" "5"
+expect_llvm_run constants "scripts/testdata/modules/constants_test.agn" "$(printf '7\n42\n200\nagn\n7\n2\n10')"
+expect_gcc_run constants "scripts/testdata/modules/constants_test.agn" "$(printf '7\n42\n200\nagn\n7\n2\n10')"
 
 expect_freebsd_compile closures "examples/closures.agn"
 expect_freebsd_compile structs "examples/structs.agn"
@@ -365,5 +367,8 @@ expect_reject generic_recursive "scripts/testdata/reject/generic_recursive.agn" 
 expect_reject import_cycle "scripts/testdata/reject/import_cycle.agn" "import cycle: cycle_a -> cycle_b -> cycle_a"
 expect_reject recursive_struct "scripts/testdata/reject/recursive_struct.agn" "struct 'A' contains itself by value"
 expect_reject duplicate_struct "scripts/testdata/reject/duplicate_struct.agn" "struct 'P' declared more than once"
+expect_reject const_assign "scripts/testdata/reject/const_assign.agn" "cannot assign to constant 'N'"
+expect_reject const_overflow "scripts/testdata/reject/const_overflow.agn" "constant 'N': 300 does not fit in u8"
+expect_reject array_size_not_const "scripts/testdata/reject/array_size_not_const.agn" "size of array 'buf' must be a positive integer constant, got 'n'"
 
 exit $fail

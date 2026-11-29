@@ -62,6 +62,23 @@ pub fn Max(a int, b int) int {
 
 A module function without `pub` is not type-checked or compiled at all when the module is imported. `pub` has no effect on functions in `package main` itself.
 
+## Constants
+
+```agn
+const SIZE = 16
+const MASK u8 = 255
+const NAME string = "agn"
+
+func main() {
+    const HALF = SIZE / 2
+    var buf [HALF]i64
+}
+```
+
+`const name [type] = value` declares a compile-time constant at the top level or inside a block. The value must be computable at compile time. An untyped integer constant behaves like a literal. A typed constant has that type, and the value must fit in it. Constants cannot be assigned to and have no address. An array size can be an integer literal, a constant, or a `comptime` parameter.
+
+A constant in a module is visible to other modules as `module.Name` if it is declared with `pub` or its name is capitalized.
+
 ## Variables
 
 ```agn

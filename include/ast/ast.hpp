@@ -135,6 +135,16 @@ struct ArrayDeclStmt {
     std::string name;
     std::string elementType;
     size_t size;
+    std::string sizeName;
+};
+
+struct ConstDecl {
+    std::string name;
+    std::string type;
+    std::shared_ptr<Expression> value;
+    bool isExported = false;
+    size_t line = 0;
+    size_t column = 0;
 };
 
 struct AssignmentStmt { std::string name; Expression value; };
@@ -177,7 +187,7 @@ struct Statement {
         VarDeclStmt, ArrayDeclStmt, AssignmentStmt, ArrayAssignmentStmt,
         PointerAssignmentStmt, FieldAssignmentStmt, IfStmt, ForStmt,
         ReturnStmt, ExpressionStmt, ComptimeStmt,
-        BreakStmt, ContinueStmt> node;
+        BreakStmt, ContinueStmt, ConstDecl> node;
     size_t line = 0;
     size_t column = 0;
 };
@@ -212,6 +222,7 @@ struct Import {
 struct Module {
     std::string name;
     std::vector<Function> functions;
+    std::vector<ConstDecl> consts;
 };
 
 struct Program {
@@ -219,6 +230,7 @@ struct Program {
     std::vector<Import> imports;
     std::vector<Function> functions;
     std::vector<StructDecl> structs;
+    std::vector<ConstDecl> consts;
     std::unordered_map<std::string, Module> modules;
 };
 

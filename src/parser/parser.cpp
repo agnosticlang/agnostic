@@ -85,12 +85,43 @@ ast::Program Parser::parse() {
         if (current().kind == TokenKind::Eof) break;
         if (current().kind == TokenKind::Struct) {
             program.structs.push_back(parseStructDecl());
+        } else if (startsConstDecl(0)) {
+            program.consts.push_back(parseConstDecl());
+            skipNewlines();
+        } else if (isWord(0, "pub") && startsConstDecl(1)) {
+            advance();
+            auto decl = parseConstDecl();
+            decl.isExported = true;
+            program.consts.push_back(std::move(decl));
+            skipNewlines();
         } else {
             program.functions.push_back(parseFunction());
         }
     }
 
     return program;
+}
+
+bool Parser::isWord(size_t offset, const char* word) const {
+    return peek(offset).kind == TokenKind::Identifier && peek(offset).text == word;
+}
+
+bool Parser::startsConstDecl(size_t offset) const {
+    return isWord(offset, "const") && peek(offset + 1).kind == TokenKind::Identifier;
+}
+
+ast::ConstDecl Parser::parseConstDecl() {
+    advance();
+    ast::ConstDecl decl;
+    decl.name = current().text;
+    decl.line = current().line;
+    decl.column = current().column;
+    decl.isExported = std::isupper(static_cast<unsigned char>(decl.name[0]));
+    advance();
+    decl.type = tryParseType().value_or("");
+    expect(TokenKind::Assign);
+    decl.value = std::make_shared<ast::Expression>(parseExpression());
+    return decl;
 }
 
 std::optional<std::string> Parser::tryParseType() {
@@ -365,6 +396,7 @@ ast::Statement Parser::parseStatementBody() {
             return ast::Statement{ast::ExpressionStmt{parseExpression()}};
         }
         case TokenKind::Identifier: {
+            if (startsConstDecl(0)) return ast::Statement{parseConstDecl()};
             if (peek(1).kind == TokenKind::Assign || peek(1).kind == TokenKind::LBracket) {
                 return parseAssignmentLike();
             }
@@ -389,14 +421,17 @@ ast::Statement Parser::parseVarDecl() {
 
     if (current().kind == TokenKind::LBracket) {
         advance();
-        if (current().kind != TokenKind::Number) error("expected array size");
-        size_t size = static_cast<size_t>(current().number);
+        size_t size = 0;
+        std::string sizeName;
+        if (current().kind == TokenKind::Number) size = static_cast<size_t>(current().number);
+        else if (current().kind == TokenKind::Identifier) sizeName = current().text;
+        else error("expected array size");
         advance();
         expect(TokenKind::RBracket);
         if (current().kind != TokenKind::Identifier) error("expected array element type");
         std::string elementType = current().text;
         advance();
-        return ast::Statement{ast::ArrayDeclStmt{name, elementType, size}};
+        return ast::Statement{ast::ArrayDeclStmt{name, elementType, size, sizeName}};
     }
 
     std::string varType = tryParseType().value_or("");
