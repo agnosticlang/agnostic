@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
 #pragma once
 
+#include "pkg/project.hpp"
+
 #include <string>
 #include <vector>
 
@@ -19,6 +21,8 @@ struct Options {
     std::string alias;
     std::string path;
 };
+
+pkg::ResolveOptions resolveOptions(const Options& options);
 
 int runInit(const Options& options);
 int runBuild(const Options& options);

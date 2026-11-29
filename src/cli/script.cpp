@@ -4,6 +4,7 @@
 
 #include "cli/compile.hpp"
 #include "pkg/error.hpp"
+#include "pkg/toml.hpp"
 
 #include <cctype>
 #include <iostream>
@@ -84,6 +85,22 @@ void apply(PackageLayout& package, const std::string& line, const fs::path& outp
     else fail(package, "printed the unknown instruction '" + line + "'");
 }
 
+std::string permissionHint(const pkg::Project& project, size_t index, const fs::path& manifest) {
+    std::string entry;
+    for (auto& [alias, target] : project.packages.front().dependencies) {
+        if (target == index) entry = alias;
+    }
+    if (entry.empty()) entry = project.packages[index].git;
+    std::string message = "'" + project.packages[index].manifest.name + "' has a build script (" + kBuildScriptName +
+                          "), a program that runs on this machine with your rights. ";
+    if (entry.empty()) {
+        return message + "To allow it, add the package to [dependencies] of " + manifest.string() +
+               " and its name to 'allow-build'";
+    }
+    return message + "To allow it, add " + pkg::toml::quote(entry) + " to 'allow-build' in [package] of " +
+           manifest.string();
+}
+
 } // namespace
 
 void runBuildScript(PackageLayout& package, const fs::path& work) {
@@ -102,6 +119,17 @@ void runBuildScript(PackageLayout& package, const fs::path& work) {
     execute(package, program, output, log);
     std::istringstream lines(readFile(log.string()));
     for (std::string line; std::getline(lines, line);) apply(package, line, output);
+}
+
+void runBuildScripts(const pkg::Project& project, std::vector<PackageLayout>& layouts, const fs::path& manifest,
+                     const fs::path& work) {
+    std::vector<size_t> scripted;
+    for (size_t i = 0; i < project.packages.size(); i++) {
+        if (!fs::exists(project.packages[i].root / kBuildScriptName)) continue;
+        if (!project.packages[i].scriptAllowed) throw pkg::Error(permissionHint(project, i, manifest));
+        scripted.push_back(i);
+    }
+    for (size_t index : scripted) runBuildScript(layouts[index], work / std::to_string(index));
 }
 
 } // namespace agn::cli
