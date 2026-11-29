@@ -5,6 +5,7 @@
 #include <libgccjit.h>
 
 #include <algorithm>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -56,6 +57,7 @@ struct GccBackend::Impl {
     gcc_jit_type* doubleTy;
 
     std::unordered_map<std::string, gcc_jit_struct*> structTypes;
+    std::map<std::pair<gcc_jit_type*, int>, gcc_jit_type*> arrayTypes;
     std::unordered_map<std::string, gcc_jit_function*> functionTable;
     std::unordered_map<std::string, gcc_jit_rvalue*> stringLiterals;
     std::unordered_map<std::string, gcc_jit_function*> rtFnCache;
@@ -97,6 +99,12 @@ struct GccBackend::Impl {
 
     ~Impl() { gcc_jit_context_release(ctxt); }
 
+    gcc_jit_type* arrayType(gcc_jit_type* element, int size) {
+        gcc_jit_type*& type = arrayTypes[{element, size}];
+        if (!type) type = gcc_jit_context_new_array_type(ctxt, loc, element, size);
+        return type;
+    }
+
     gcc_jit_type* gccType(const Type& t) {
         switch (t.kind) {
             case TypeKind::I64: return i64Ty;
@@ -116,8 +124,7 @@ struct GccBackend::Impl {
                 auto it = structTypes.find(t.structName);
                 return it != structTypes.end() ? gcc_jit_struct_as_type(it->second) : i64Ty;
             }
-            case TypeKind::Array:
-                return gcc_jit_context_new_array_type(ctxt, loc, gccType(*t.elementType), int(t.arraySize));
+            case TypeKind::Array: return arrayType(gccType(*t.elementType), int(t.arraySize));
             default:
                 return i64Ty;
         }
