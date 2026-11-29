@@ -169,23 +169,33 @@ bool runTool(const std::vector<std::string>& args) {
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
-void printUsage(const char* argv0) {
-    std::cerr << "Usage: " << argv0 << " <source.agn> [options]\n"
+bool wouldOverwrite(const std::string& output, const std::string& source) {
+    std::error_code ec;
+    return fs::equivalent(output, source, ec);
+}
+
+int usageError(const std::string& message) {
+    std::cerr << "error: " << message << "\nrun 'agnostic --help' for the list of options\n";
+    return 1;
+}
+
+void printUsage(std::ostream& out) {
+    out << "Usage: agnostic <source.agn> [options]\n"
               << "  --backend=llvm|gcc       select codegen backend (default: llvm)\n"
               << "  --target-os=linux|freebsd|windows|hurd  (default: linux)\n"
-              << "  --output=<path>          output executable path\n"
+              << "  -o <path>, --output=<path>  output executable path (default: the source path without .agn)\n"
               << "  -c, --compile-only       emit an object file (<output>.o) instead of linking an executable\n"
               << "  --version                print version and exit\n"
               << "  --help                   print this message and exit\n"
               << "\n"
-              << "Example: " << argv0 << " hello.agn --backend=llvm --output=hello\n";
+              << "Example: agnostic hello.agn -o hello\n";
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        printUsage(argv[0]);
+        printUsage(std::cerr);
         return 1;
     }
 
@@ -198,7 +208,7 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; i++) {
         std::string arg = argv[i];
         if (arg == "--help" || arg == "-h") {
-            printUsage(argv[0]);
+            printUsage(std::cout);
             return 0;
         }
         else if (arg == "--version") {
@@ -211,17 +221,27 @@ int main(int argc, char** argv) {
         else if (arg == "--llvm") backend = "llvm";
         else if (arg == "--gcc") backend = "gcc";
         else if (arg == "-c" || arg == "--compile-only") compileOnly = true;
-        else if (sourceFile.empty()) sourceFile = arg;
-        else {
-            std::cerr << "error: unrecognized argument: " << arg << "\n";
-            return 1;
+        else if (arg == "-o") {
+            if (i + 1 == argc) return usageError("'-o' needs a path");
+            output = argv[++i];
         }
+        else if (arg.size() > 1 && arg[0] == '-') return usageError("unknown option '" + arg + "'");
+        else if (sourceFile.empty()) sourceFile = arg;
+        else return usageError("expected one source file, got '" + sourceFile + "' and '" + arg + "'");
     }
 
-    if (sourceFile.empty()) {
-        printUsage(argv[0]);
-        return 1;
+    if (sourceFile.empty()) return usageError("no source file given");
+    if (backend != "llvm" && backend != "gcc") {
+        return usageError("unknown --backend= value '" + backend + "', expected llvm or gcc");
     }
+    if (targetOs != "linux" && targetOs != "freebsd" && targetOs != "windows" && targetOs != "hurd") {
+        return usageError("unknown --target-os= value '" + targetOs + "', expected linux, freebsd, windows, or hurd");
+    }
+    if (backend == "gcc" && targetOs == "windows") {
+        return usageError("--backend=gcc cannot target windows (libgccjit only generates code for the host), "
+                          "use --backend=llvm");
+    }
+    if (fs::is_directory(sourceFile)) return usageError("'" + sourceFile + "' is a directory, pass a .agn file");
 
     fs::path exeDir = executableDir(argv[0]);
     fs::path sourceDir = fs::path(sourceFile).parent_path();
@@ -275,23 +295,14 @@ int main(int argc, char** argv) {
     if (dot != std::string::npos && dot == stem.size() - 4) stem = stem.substr(0, dot);
     std::string finalOutput = output.empty() ? stem : output;
 
-    if (backend != "llvm" && backend != "gcc") {
-        std::cerr << "error: unknown --backend= value '" << backend << "'\n";
-        return 1;
-    }
-
-    if (targetOs != "linux" && targetOs != "freebsd" && targetOs != "windows" && targetOs != "hurd") {
-        std::cerr << "error: unknown --target-os= value '" << targetOs << "'\n";
-        return 1;
-    }
-
-    if (backend == "gcc" && targetOs == "windows") {
-        std::cerr << "error: --backend=gcc cannot target windows (libgccjit only generates code for the host); "
-                     "use --backend=llvm\n";
-        return 1;
-    }
-
     std::string objPath = finalOutput + (targetOs == "windows" ? ".obj" : ".o");
+    std::string linkedPath = finalOutput;
+    if (targetOs == "windows" && fs::path(linkedPath).extension() != ".exe") linkedPath += ".exe";
+    if (wouldOverwrite(objPath, sourceFile) || (!compileOnly && wouldOverwrite(linkedPath, sourceFile))) {
+        std::cerr << "error: the output would overwrite the source file '" << sourceFile
+                  << "', pass another path with -o\n";
+        return 1;
+    }
     std::string codegenError;
     if (backend == "gcc") {
         agn::backend::gcc::GccBackend codegen(checker, fs::path(sourceFile).filename().string());
@@ -332,10 +343,9 @@ int main(int argc, char** argv) {
     std::vector<std::string> libs = {runtimeLib.string(), memoryLib.string()};
     libs.push_back(platformLib.string());
 
-    std::string exePath = finalOutput;
+    const std::string& exePath = linkedPath;
     std::vector<std::string> linkArgs;
     if (targetOs == "windows") {
-        if (fs::path(exePath).extension() != ".exe") exePath += ".exe";
         linkArgs = {"lld-link", "-nologo", "-subsystem:console", "-entry:agn_start", "-nodefaultlib",
                     "-out:" + exePath, objPath};
         linkArgs.insert(linkArgs.end(), libs.begin(), libs.end());
