@@ -169,6 +169,8 @@ int compile(const CompileRequest& request) {
         return 1;
     }
     if (library) {
+        TemporaryDirectory work;
+        compileNative(natives, request.packages, targetOs, findNativeHeaders(exeDir), work.path);
         if (!request.quiet) std::cout << "Checked library '" << request.packages.front().name << "'\n";
         return 0;
     }
