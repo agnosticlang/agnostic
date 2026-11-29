@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+import "geo"
+import "mathx"
+import "mathx/fast"
+import "u"
+import "os"
+
+func main() {
+    var v mathx.Vec2 = mathx.New(TOTAL, 2)
+    geo.Show(v)
+    stdio.Println(fast.Double(u.Triple(7)))
+    helper()
+    var i int = 1
+    for i < os.ArgCount() {
+        stdio.PrintlnStr(os.Arg(i))
+        i += 1
+    }
+    os.Exit(3)
+}

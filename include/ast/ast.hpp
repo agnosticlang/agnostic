@@ -327,6 +327,7 @@ struct EnumDecl {
 struct Import {
     std::string path;
     std::optional<std::string> alias;
+    std::string module = {};
 };
 
 struct Module {

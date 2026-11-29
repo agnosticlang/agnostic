@@ -22,6 +22,7 @@ include(cmake/WindowsTarget.cmake)
 
 add_subdirectory(src/ast)
 add_subdirectory(src/misc)
+add_subdirectory(src/pkg)
 add_subdirectory(src/lexer)
 add_subdirectory(src/parser)
 add_subdirectory(src/platform/linux)

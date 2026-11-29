@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package geo
+
+import "mathx"
+import "stdio"
+
+pub func Show(v mathx.Vec2) {
+    stdio.Println(v.x + v.y + LIMIT)
+}

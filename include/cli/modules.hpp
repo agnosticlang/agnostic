@@ -12,6 +12,13 @@
 
 namespace agn::cli {
 
+struct PackageLayout {
+    std::string name;
+    std::filesystem::path root;
+    std::map<std::string, size_t> dependencies;
+    bool isProject = false;
+};
+
 struct SourceFile {
     std::string path;
     std::string text;
@@ -27,7 +34,40 @@ std::string readFile(const std::string& path);
 
 ast::Program parseSource(const std::string& source, const std::string& file);
 
-LoadedModules loadModules(const ast::Program& main, const std::filesystem::path& root,
-                          const std::filesystem::path& stdlib);
+std::vector<std::filesystem::path> sourceFiles(const std::filesystem::path& directory,
+                                               const std::string& extension = ".agn");
+
+class ModuleLoader {
+public:
+    ModuleLoader(std::vector<PackageLayout> packages, std::filesystem::path stdlib);
+
+    parser::SourceUnit loadMainFile(const std::filesystem::path& file);
+    void resolveImports(parser::SourceUnit& unit);
+    void loadRootModule();
+    LoadedModules take();
+
+private:
+    static constexpr int kStandard = -1;
+
+    struct Location {
+        std::filesystem::path directory;
+        int package = kStandard;
+        std::string relative;
+    };
+
+    std::vector<PackageLayout> packages_;
+    std::filesystem::path stdlib_;
+    LoadedModules result_;
+    std::map<std::string, std::string> ids_;
+    std::vector<std::pair<std::string, std::string>> chain_;
+
+    void importAll(ast::Program& program, int package);
+    Location locate(const std::string& path, int package) const;
+    std::vector<std::filesystem::path> moduleFiles(const Location& location) const;
+    std::string load(const Location& location, const std::string& path);
+    std::string claimId(const Location& location) const;
+    parser::SourceUnit parseUnit(const std::filesystem::path& file, const std::string& expected);
+    void loadPrelude();
+};
 
 } // namespace agn::cli

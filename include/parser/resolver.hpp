@@ -22,6 +22,7 @@ struct ModuleUnit {
 
 bool isIntrinsicModule(const std::string& id);
 
-std::vector<TypeError> resolveModules(ast::Program& main, std::vector<ModuleUnit>& modules);
+std::vector<TypeError> resolveModules(std::vector<SourceUnit>& main, std::vector<ModuleUnit>& modules,
+                                      ast::Program& result);
 
 } // namespace agn::parser

@@ -599,4 +599,68 @@ expect_reject module_unknown_function "scripts/testdata/reject/module_unknown_fu
 expect_reject module_unknown_constant "scripts/testdata/reject/module_unknown_constant.agn" "module 'lib' has no constant 'Opem'"
 expect_reject module_unknown_type "scripts/testdata/reject/module_unknown_type.agn" "module 'lib' has no type 'Visibl'"
 expect_reject module_uses_main "scripts/testdata/reject/module_uses_main.agn" "type 'Mine' is not declared in module 'leak'"
+
+AGNOSTIC_PATH="$(cd "$(dirname "$AGNOSTIC")" && pwd)/agnostic"
+
+expect_project() {
+    name=$1
+    directory=$2
+    backend=$3
+    expected_code=$4
+    expected_stdout=$5
+    actual_code=0
+    actual_stdout="$(cd "$directory" && ulimit -v 1048576 && "$AGNOSTIC_PATH" run --backend="$backend" -- one two 2>&1)" \
+        || actual_code=$?
+    if [ "$actual_code" != "$expected_code" ] || [ "$actual_stdout" != "$expected_stdout" ]; then
+        echo "FAIL: $name (project, $backend) exit $actual_code"
+        echo "  expected: $expected_stdout"
+        echo "  actual:   $actual_stdout"
+        fail=1
+        return
+    fi
+    echo "PASS: $name (project, $backend)"
+}
+
+# $1 name, $2 manifest, $3 expected part of the error
+expect_manifest_error() {
+    directory="$WORK_DIR/manifest_$1"
+    mkdir -p "$directory"
+    printf '%b' "$2" > "$directory/agnostic.toml"
+    printf 'package main\n\nfunc main() {\n}\n' > "$directory/main.agn"
+    if output="$(cd "$directory" && "$AGNOSTIC_PATH" build 2>&1)"; then
+        echo "FAIL: $1 (manifest) was accepted"
+        fail=1
+        return
+    fi
+    case "$output" in
+        *"$3"*) echo "PASS: $1 (manifest)" ;;
+        *)
+            echo "FAIL: $1 (manifest) error message mismatch"
+            echo "  expected: $3"
+            echo "  actual:   $output"
+            fail=1
+            ;;
+    esac
+}
+
+project_output="$(printf '146\n42\nhelper\none\ntwo')"
+for backend in llvm gcc; do
+    expect_project basic scripts/testdata/projects/basic/app "$backend" 3 "$project_output"
+done
+
+HEAD_TOML='[package]\nname = "app"\nversion = "0.1.0"\n'
+expect_manifest_error missing_package '[dependencies]\n' 'missing the [package] table'
+expect_manifest_error missing_version '[package]\nname = "app"\n' "missing 'version' in [package]"
+expect_manifest_error bad_version '[package]\nname = "app"\nversion = "1.0"\n' "is not of the form 1.2.3"
+expect_manifest_error bad_name '[package]\nname = "my-app"\nversion = "1.0.0"\n' "may contain only letters"
+expect_manifest_error unknown_key "$HEAD_TOML"'licence = "x"\n' "agnostic.toml:4: unknown key 'licence'"
+expect_manifest_error duplicate_key "$HEAD_TOML"'name = "b"\n' "key 'name' is set twice"
+expect_manifest_error duplicate_table "$HEAD_TOML"'[package]\n' 'a table is defined twice'
+expect_manifest_error unterminated '[package]\nname = "app\n' 'agnostic.toml:2: unterminated string'
+expect_manifest_error multiline_string '[package]\nname = """app"""\n' 'multi-line strings are not supported'
+expect_manifest_error float_value "$HEAD_TOML"'x = 1.5\n' "unsupported value '1.5'"
+expect_manifest_error dotted_key "$HEAD_TOML"'a.b = 1\n' 'dotted keys are not supported'
+expect_manifest_error trailing_text "$HEAD_TOML"'x = 1 y\n' 'unexpected text at the end of the line'
+expect_manifest_error bad_dependency "$HEAD_TOML"'[dependencies]\nx = "1.0.0"\n' "must be a table with 'git' and 'version', or with 'path'"
+expect_manifest_error missing_folder "$HEAD_TOML"'[dependencies]\nx = { path = "nowhere" }\n' "no folder"
 exit $fail

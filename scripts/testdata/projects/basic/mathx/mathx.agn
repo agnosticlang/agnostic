@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package mathx
+
+import "util"
+import "internal"
+
+pub struct Vec2 {
+    x int
+    y int
+}
+
+pub func New(x int, y int) -> Vec2 {
+    return Vec2{x: internal.Id(x), y: util.Triple(y)}
+}

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+[package]
+name = 'app'   # a literal string
+version = "0.1.0"
+allow-build = [
+    "mathx",
+]
+
+[dependencies]
+mathx = { path = "../mathx" }
+
+[dependencies.u]
+path = "../util"

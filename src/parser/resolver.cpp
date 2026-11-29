@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <functional>
 #include <map>
 #include <set>
 
@@ -31,11 +32,6 @@ std::string lastSegment(const std::string& path) {
     return slash == std::string::npos ? path : path.substr(slash + 1);
 }
 
-std::string moduleId(std::string path) {
-    std::replace(path.begin(), path.end(), '/', '.');
-    return path;
-}
-
 ast::Expression identifier(const std::string& name) { return ast::Expression{ast::IdentifierExpr{name}}; }
 
 class Resolver {
@@ -60,8 +56,8 @@ public:
         line_ = column_ = 0;
         for (auto& import : program.imports) {
             std::string alias = import.alias.value_or(lastSegment(import.path));
-            auto added = aliases_.emplace(alias, moduleId(import.path));
-            if (!added.second && added.first->second != moduleId(import.path)) {
+            auto added = aliases_.emplace(alias, import.module);
+            if (!added.second && added.first->second != import.module) {
                 fail("two imports are named '" + alias + "', rename one with 'import \"path\" as name'");
             }
         }
@@ -426,6 +422,41 @@ private:
     }
 };
 
+void collectNames(const ast::Expression& e, std::vector<std::string>& names) {
+    if (auto* n = std::get_if<ast::IdentifierExpr>(&e.node)) {
+        names.push_back(n->name);
+    } else if (auto* n = std::get_if<ast::BinaryExpr>(&e.node)) {
+        collectNames(*n->left, names);
+        collectNames(*n->right, names);
+    } else if (auto* n = std::get_if<ast::UnaryExpr>(&e.node)) {
+        collectNames(*n->operand, names);
+    } else if (auto* n = std::get_if<ast::CastExpr>(&e.node)) {
+        collectNames(*n->operand, names);
+    }
+}
+
+void orderConstants(std::vector<ast::ConstDecl>& consts) {
+    std::map<std::string, size_t> byName;
+    for (size_t i = 0; i < consts.size(); i++) byName.emplace(consts[i].name, i);
+    std::vector<bool> visited(consts.size());
+    std::vector<size_t> order;
+    std::function<void(size_t)> visit = [&](size_t index) {
+        if (visited[index]) return;
+        visited[index] = true;
+        std::vector<std::string> names;
+        if (consts[index].value) collectNames(*consts[index].value, names);
+        for (auto& name : names) {
+            auto found = byName.find(name);
+            if (found != byName.end()) visit(found->second);
+        }
+        order.push_back(index);
+    };
+    for (size_t i = 0; i < consts.size(); i++) visit(i);
+    std::vector<ast::ConstDecl> sorted;
+    for (size_t index : order) sorted.push_back(std::move(consts[index]));
+    consts = std::move(sorted);
+}
+
 template <typename T>
 void append(std::vector<T>& to, std::vector<T>& from) {
     for (auto& item : from) to.push_back(std::move(item));
@@ -434,34 +465,38 @@ void append(std::vector<T>& to, std::vector<T>& from) {
 
 } // namespace
 
-std::vector<TypeError> resolveModules(ast::Program& main, std::vector<ModuleUnit>& modules) {
+std::vector<TypeError> resolveModules(std::vector<SourceUnit>& main, std::vector<ModuleUnit>& modules,
+                                      ast::Program& result) {
     Resolver resolver;
-    resolver.declare("", main);
+    resolver.symbols[""];
+    for (auto& unit : main) resolver.declare("", unit.program);
     for (auto& module : modules) {
         resolver.symbols[module.id];
         for (auto& unit : module.files) resolver.declare(module.id, unit.program);
     }
 
-    resolver.resolveUnit("", "", main);
-    ast::Program merged;
+    result.package = "main";
     for (auto& module : modules) {
-        ast::Module result;
-        result.name = module.id;
+        ast::Module loaded;
+        loaded.name = module.id;
         for (auto& unit : module.files) {
             resolver.resolveUnit(module.id, unit.file, unit.program);
-            append(merged.structs, unit.program.structs);
-            append(merged.enums, unit.program.enums);
-            append(merged.functions, unit.program.functions);
-            append(result.consts, unit.program.consts);
+            append(result.structs, unit.program.structs);
+            append(result.enums, unit.program.enums);
+            append(result.functions, unit.program.functions);
+            append(loaded.consts, unit.program.consts);
         }
-        main.modules.push_back(std::move(result));
+        orderConstants(loaded.consts);
+        result.modules.push_back(std::move(loaded));
     }
-    append(merged.structs, main.structs);
-    append(merged.enums, main.enums);
-    append(merged.functions, main.functions);
-    main.structs = std::move(merged.structs);
-    main.enums = std::move(merged.enums);
-    main.functions = std::move(merged.functions);
+    for (auto& unit : main) {
+        resolver.resolveUnit("", unit.file, unit.program);
+        append(result.structs, unit.program.structs);
+        append(result.enums, unit.program.enums);
+        append(result.functions, unit.program.functions);
+        append(result.consts, unit.program.consts);
+    }
+    orderConstants(result.consts);
     return resolver.errors;
 }
 
