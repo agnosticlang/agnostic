@@ -73,6 +73,33 @@ Array size is a compile-time integer literal. There is no array literal syntax; 
 
 See [Structs](/en/structs/).
 
+## Box
+
+`Box<T>` owns one value of type `T` on the heap. `box(value)` makes it; a value of a moved type is moved into the box. A `Box<T>` declared without a value is empty. A box is a moved type, and its value is freed with it.
+
+- `b.value` reads or assigns the value. A value of a moved type cannot be moved out of the box; use `clone` or `replace`.
+- `b.isEmpty` is `true` for an empty box.
+
+Reading or writing `value` of an empty box stops the program with `fatal error: access to an empty box`.
+
+A struct cannot contain itself directly, but it can through a box:
+
+```agn
+struct Node {
+    value int
+    next Box<Node>
+}
+
+func total(n Node) -> int {
+    if n.next.isEmpty {
+        return n.value
+    }
+    return n.value + total(n.next.value)
+}
+```
+
+A program that declares its own generic struct named `Box` uses that struct in type names.
+
 ## Function types
 
 Written `func(T1, T2) -> R`, or `func() -> R` with no parameters, or `func(T1)` with an inferred `void` return. See [Functions and Closures](/en/functions/).

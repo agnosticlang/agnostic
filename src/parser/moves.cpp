@@ -7,7 +7,7 @@
 namespace agn::parser {
 
 bool TypeChecker::isCopyType(const Type& type) const {
-    if (type.kind == TypeKind::String || type.kind == TypeKind::Function) return false;
+    if (type.kind == TypeKind::String || type.kind == TypeKind::Function || type.kind == TypeKind::Box) return false;
     if (type.kind == TypeKind::Array) return isCopyType(*type.elementType);
     if (type.kind != TypeKind::Struct || type.isSlice()) return true;
     auto found = structs_.find(type.structName);
@@ -85,7 +85,7 @@ void TypeChecker::consume(ast::Expression& expr, const Type& type) {
         isElement = std::get_if<ast::ElementPtrExpr>(&deref->operand->node) != nullptr;
         if (!isElement) addError("cannot move a value out through a raw pointer (use clone or replace)");
     }
-    if (isElement || std::get_if<ast::FieldAccessExpr>(&expr.node)) {
+    if (isElement || std::get_if<ast::FieldAccessExpr>(&expr.node) || std::get_if<ast::UnboxExpr>(&expr.node)) {
         addError("cannot move a " + std::string(isElement ? "element" : "field") +
                  " out of its owner (use clone or replace)");
     }
@@ -153,10 +153,26 @@ void TypeChecker::checkLoop(ast::ForStmt& loop) {
 Type TypeChecker::checkOwnershipBuiltin(ast::Expression& expr) {
     auto& call = std::get<ast::CallExpr>(expr.node);
     std::string name = call.function;
-    size_t expected = name == "clone" ? 1 : 2;
+    size_t expected = name == "clone" || name == "box" ? 1 : 2;
     if (call.args.size() != expected) {
         addError("'" + name + "' expects " + std::to_string(expected) + " argument(s)");
         return Type{TypeKind::Unknown};
+    }
+    size_t value = name == "replace" ? 1 : 0;
+    if (name != "swap" && std::get_if<ast::ArgModeExpr>(&call.args[value].node)) {
+        addError("the value passed to '" + name + "' takes no 'mut' or 'own'");
+        return Type{TypeKind::Unknown};
+    }
+    if (name == "box") {
+        Type type = checkExpression(call.args[0]);
+        if (type.kind == TypeKind::Void) addError("'box' needs a value");
+        rejectSlice(type, "stored in a Box");
+        consume(call.args[0], type);
+        Type result{TypeKind::Box};
+        result.pointee = std::make_shared<Type>(type);
+        auto value = std::make_unique<ast::Expression>(std::move(call.args[0]));
+        expr.node = ast::BoxExpr{std::move(value)};
+        return result;
     }
     if (name == "clone") {
         Type type = checkExpression(call.args[0]);

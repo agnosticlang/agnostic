@@ -460,6 +460,13 @@ std::string rewriteOne(const std::string& s, size_t& pos, MonoState& st, const S
     while (pos < s.size() && isIdentChar(s[pos])) pos++;
     std::string name = s.substr(start, pos - start);
 
+    if (name == "Box" && !st.templates.count(name) && pos < s.size() && s[pos] == '<') {
+        pos++;
+        std::string inner = rewriteOne(s, pos, st, subst);
+        if (pos < s.size() && s[pos] == '>') pos++;
+        return "Box<" + inner + ">";
+    }
+
     if (pos < s.size() && s[pos] == '<') {
         pos++;
         std::vector<std::string> args;

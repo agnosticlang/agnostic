@@ -108,6 +108,7 @@ struct Codegen::Impl {
             case TypeKind::String: return ptrTy;
             case TypeKind::Ptr: return ptrTy;
             case TypeKind::Function: return ptrTy;
+            case TypeKind::Box: return ptrTy;
             case TypeKind::Struct: {
                 auto it = structTypes.find(t.structName);
                 return it != structTypes.end() ? static_cast<llvm::Type*>(it->second)
@@ -303,7 +304,7 @@ struct Codegen::Impl {
     }
 
     bool needsDrop(const Type& type) {
-        if (type.kind == TypeKind::String || type.kind == TypeKind::Function) return true;
+        if (type.kind == TypeKind::String || type.kind == TypeKind::Function || type.kind == TypeKind::Box) return true;
         if (type.kind == TypeKind::Array) return needsDrop(*type.elementType);
         if (type.kind != TypeKind::Struct) return false;
         auto found = checker.structs().find(type.structName);
@@ -340,6 +341,16 @@ struct Codegen::Impl {
             callRuntime("agn_rt_free", {ptrTy}, {builder.CreateLoad(ptrTy, value)});
         } else if (type.kind == TypeKind::Function) {
             callRuntime("agn_rt_drop_closure", {ptrTy}, {builder.CreateLoad(ptrTy, value)});
+        } else if (type.kind == TypeKind::Box) {
+            auto* box = builder.CreateLoad(ptrTy, value);
+            auto* fullBB = llvm::BasicBlock::Create(ctx, "full", fn);
+            auto* doneBB = llvm::BasicBlock::Create(ctx, "done", fn);
+            builder.CreateCondBr(builder.CreateIsNull(box), doneBB, fullBB);
+            builder.SetInsertPoint(fullBB);
+            emitDrop(box, *type.pointee);
+            callRuntime("agn_rt_free", {ptrTy}, {box});
+            builder.CreateBr(doneBB);
+            builder.SetInsertPoint(doneBB);
         } else if (type.kind == TypeKind::Struct) {
             auto& fields = checker.structs().at(type.structName);
             for (size_t i = 0; i < fields.size(); i++) {
@@ -417,6 +428,28 @@ struct Codegen::Impl {
             }
         }
         temps.clear();
+    }
+
+    TypedValue genBox(ast::BoxExpr& expr) {
+        auto value = genExpr(*expr.value);
+        auto* memory = callRtAlloc(llvm::ConstantInt::get(i64Ty, typeSize(value.type)));
+        builder.CreateStore(value.value, memory);
+        Type box{TypeKind::Box};
+        box.pointee = std::make_shared<Type>(value.type);
+        return TypedValue{memory, box};
+    }
+
+    TypedValue boxedAddress(ast::UnboxExpr& expr) {
+        auto box = genExpr(*expr.box);
+        callRuntime("agn_rt_check_box", {ptrTy}, {box.value});
+        return pointerTo(box.value, *box.type.pointee);
+    }
+
+    TypedValue genUnbox(ast::UnboxExpr& expr) {
+        if (expr.testEmpty) return TypedValue{builder.CreateIsNull(genExpr(*expr.box).value), Type{TypeKind::Bool}};
+        auto address = boxedAddress(expr);
+        Type type = *address.type.pointee;
+        return TypedValue{builder.CreateLoad(llvmType(type), address.value), type};
     }
 
     TypedValue genTemp(ast::TempExpr& expr) {
@@ -977,6 +1010,7 @@ struct Codegen::Impl {
             return pointerTo(element, *lv.type.elementType);
         }
         if (auto* deref = std::get_if<ast::DerefExpr>(&expr.node)) return genExpr(*deref->operand);
+        if (auto* unbox = std::get_if<ast::UnboxExpr>(&expr.node)) return boxedAddress(*unbox);
         auto value = genExpr(expr);
         return pointerTo(value.value, value.type);
     }
@@ -1031,6 +1065,8 @@ struct Codegen::Impl {
     }
 
     TypedValue genExpr(ast::Expression& expr) {
+        if (auto* n = std::get_if<ast::BoxExpr>(&expr.node)) return genBox(*n);
+        if (auto* n = std::get_if<ast::UnboxExpr>(&expr.node)) return genUnbox(*n);
         if (auto* n = std::get_if<ast::TempExpr>(&expr.node)) return genTemp(*n);
         if (auto* n = std::get_if<ast::MoveExpr>(&expr.node)) return genMove(*n);
         if (auto* n = std::get_if<ast::ReplaceExpr>(&expr.node)) return genReplace(*n);

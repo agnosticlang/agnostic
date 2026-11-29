@@ -18,7 +18,7 @@
 
 namespace agn::parser {
 
-enum class TypeKind { I64, I32, I8, U64, U32, U8, F64, Bool, String, Ptr, Array, Function, Struct, Enum, Void, Unknown };
+enum class TypeKind { I64, I32, I8, U64, U32, U8, F64, Bool, String, Ptr, Box, Array, Function, Struct, Enum, Void, Unknown };
 
 struct Type {
     Type() = default;

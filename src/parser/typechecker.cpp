@@ -26,7 +26,7 @@ bool Type::isNumeric() const {
 bool Type::operator==(const Type& other) const {
     if (kind != other.kind) return false;
     switch (kind) {
-        case TypeKind::Ptr:
+        case TypeKind::Ptr: case TypeKind::Box:
             return *pointee == *other.pointee;
         case TypeKind::Array:
             return arraySize == other.arraySize && *elementType == *other.elementType;
@@ -180,6 +180,7 @@ std::string Type::toString() const {
         case TypeKind::String: return "string";
         case TypeKind::Void: return "void";
         case TypeKind::Ptr: return "*" + pointee->toString();
+        case TypeKind::Box: return "Box<" + pointee->toString() + ">";
         case TypeKind::Array: return "[" + elementType->toString() + ";" + std::to_string(arraySize) + "]";
         case TypeKind::Struct: case TypeKind::Enum:
             return isSlice() ? "[]" + elementType->toString() : structName;
@@ -253,6 +254,13 @@ Type TypeChecker::parseTypeStr(const std::string& s, size_t& pos, std::vector<st
         t.pointee = std::make_shared<Type>(parseTypeStr(s, pos, unresolved));
         return t;
     }
+    if (s.compare(pos, 4, "Box<") == 0) {
+        pos += 4;
+        Type t{TypeKind::Box};
+        t.pointee = std::make_shared<Type>(parseTypeStr(s, pos, unresolved));
+        if (pos < s.size() && s[pos] == '>') pos++;
+        return t;
+    }
     if (s.compare(pos, 5, "func(") == 0) {
         pos += 5;
         std::vector<Type> params;
@@ -272,7 +280,7 @@ Type TypeChecker::parseTypeStr(const std::string& s, size_t& pos, std::vector<st
     }
 
     size_t start = pos;
-    while (pos < s.size() && s[pos] != ',' && s[pos] != ')') pos++;
+    while (pos < s.size() && s[pos] != ',' && s[pos] != ')' && s[pos] != '>') pos++;
     std::string name = s.substr(start, pos - start);
     Type t = namedType(name);
     if (t.kind == TypeKind::Unknown) unresolved.push_back(name);
@@ -414,6 +422,7 @@ void TypeChecker::requireMutable(const std::string& name, const std::string& act
 }
 
 static std::string placeRoot(const ast::Expression& expr) {
+    if (auto* n = std::get_if<ast::UnboxExpr>(&expr.node)) return n->testEmpty ? "" : placeRoot(*n->box);
     if (auto* n = std::get_if<ast::IdentifierExpr>(&expr.node)) return n->name;
     if (auto* n = std::get_if<ast::FieldAccessExpr>(&expr.node)) return placeRoot(*n->object);
     if (auto* n = std::get_if<ast::ArrayAccessExpr>(&expr.node)) return n->name;
@@ -829,6 +838,20 @@ void TypeChecker::checkStatement(ast::Statement& stmt) {
         requireMutable(root, "modify");
         consume(n->value, valueType);
         if (!root.empty()) useVar(root);
+        if (objType.kind == TypeKind::Box) {
+            if (n->field != "value") {
+                addError("only the 'value' of a Box can be assigned");
+            } else if (!assignable(n->value, valueType, *objType.pointee)) {
+                addError("type mismatch assigning to a Box value: expected " + objType.pointee->toString() +
+                         ", got " + valueType.toString() + conversionHint(n->value, valueType, *objType.pointee));
+            } else {
+                ast::Expression box{ast::UnboxExpr{std::make_unique<ast::Expression>(std::move(n->object))}};
+                ast::Expression target{ast::AddressOfExpr{std::make_unique<ast::Expression>(std::move(box))}};
+                ast::Expression value = std::move(n->value);
+                stmt.node = ast::PointerAssignmentStmt{std::move(target), std::move(value)};
+            }
+            return;
+        }
         if (objType.kind != TypeKind::Struct || objType.isSlice()) {
             addError("field assignment requires a struct type, got " + objType.toString());
             return;
@@ -1031,6 +1054,10 @@ void TypeChecker::inferTypes(const std::string& pattern, const Type& actual, con
         if (pattern.compare(parts.end, 2, "->") == 0) {
             inferTypes(pattern.substr(parts.end + 2), *actual.returnType, params, bindings);
         }
+        return;
+    }
+    if (pattern.rfind("Box<", 0) == 0 && actual.kind == TypeKind::Box) {
+        inferTypes(pattern.substr(4, pattern.size() - 5), *actual.pointee, params, bindings);
         return;
     }
     size_t angle = pattern.find('<');
@@ -1289,7 +1316,7 @@ bool TypeChecker::createsOwnedValue(const ast::Expression& expr) {
     return std::get_if<ast::CallExpr>(&expr.node) || std::get_if<ast::MethodCallExpr>(&expr.node) ||
            std::get_if<ast::BinaryExpr>(&expr.node) || std::get_if<ast::TemplateStringExpr>(&expr.node) ||
            std::get_if<ast::FunctionLiteralExpr>(&expr.node) || std::get_if<ast::StructLiteralExpr>(&expr.node) ||
-           std::get_if<ast::ReplaceExpr>(&expr.node);
+           std::get_if<ast::ReplaceExpr>(&expr.node) || std::get_if<ast::BoxExpr>(&expr.node);
 }
 
 Type TypeChecker::checkExpression(ast::Expression& expr) {
@@ -1424,7 +1451,8 @@ Type TypeChecker::checkExpressionNode(ast::Expression& expr) {
     }
 
     if (auto* n = std::get_if<ast::CallExpr>(&expr.node)) {
-        bool isBuiltin = n->function == "clone" || n->function == "replace" || n->function == "swap";
+        bool isBuiltin = n->function == "clone" || n->function == "replace" || n->function == "swap" ||
+                         n->function == "box";
         if (isBuiltin && !functions_.count(n->function) && !lookupVar(n->function)) {
             Type result = checkOwnershipBuiltin(expr);
             if (auto* call = std::get_if<ast::CallExpr>(&expr.node)) {
@@ -1688,6 +1716,17 @@ Type TypeChecker::checkExpressionNode(ast::Expression& expr) {
             return type;
         }
         Type objType = checkExpression(*n->object);
+        if (objType.kind == TypeKind::Box) {
+            bool testEmpty = n->field == "isEmpty";
+            if (!testEmpty && n->field != "value") {
+                addError("a Box has only the 'value' and 'isEmpty' fields, not '" + n->field + "'");
+                return Type{TypeKind::Unknown};
+            }
+            Type result = testEmpty ? Type{TypeKind::Bool} : *objType.pointee;
+            auto box = std::move(n->object);
+            expr.node = ast::UnboxExpr{std::move(box), testEmpty};
+            return result;
+        }
         if (objType.kind != TypeKind::Struct) {
             addError("field access requires a struct type, got " + objType.toString());
             return Type{TypeKind::Unknown};

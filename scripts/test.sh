@@ -313,6 +313,13 @@ for backend in llvm gcc; do
 done
 expect_windows_run drop "scripts/testdata/drop_test.agn" "$(printf '0\n73878\n\n3')"
 
+box_output="$(printf '55\n12\nabcz\nz\n0\n1\nboxed\n420000')"
+for backend in llvm gcc; do
+    expect_limited_run box "scripts/testdata/box_test.agn" "$box_output" "$backend" 8192
+done
+expect_windows_run box "scripts/testdata/box_test.agn" "$box_output"
+expect_fatal box_empty "scripts/testdata/box_empty_test.agn" "fatal error: access to an empty box" 2
+
 expect_windows_run closures "examples/closures.agn" "$(printf '1\n2\n3\n42')"
 expect_windows_run structs "examples/structs.agn" "$(printf '25\n4\n5\n10')"
 expect_windows_run comptime_platform "examples/comptime_platform.agn" "0"
@@ -437,4 +444,12 @@ expect_reject unsafe_implicit_string "scripts/testdata/reject/unsafe_implicit_st
 expect_reject unsafe_deref_move "scripts/testdata/reject/unsafe_deref_move.agn" "cannot move a value out through a raw pointer"
 expect_reject unsafe_keeps_moves "scripts/testdata/reject/unsafe_keeps_moves.agn" "use of moved value 'a'"
 
+expect_reject box_move_value "scripts/testdata/reject/box_move_value.agn" "cannot move a field out of its owner"
+expect_reject box_use_after_move "scripts/testdata/reject/box_use_after_move.agn" "use of moved value 's'"
+expect_reject box_mode "scripts/testdata/reject/box_mode.agn" "the value passed to 'box' takes no 'mut' or 'own'"
+expect_reject box_type "scripts/testdata/reject/box_type.agn" "declared as Box<string>"
+expect_reject box_readonly "scripts/testdata/reject/box_readonly.agn" "cannot modify 'b'"
+expect_reject box_self_assign "scripts/testdata/reject/box_self_assign.agn" "use of moved value 'n'"
+expect_reject box_exclusive "scripts/testdata/reject/box_exclusive.agn" "conflicting access"
+expect_reject box_field "scripts/testdata/reject/box_field.agn" "a Box has only the 'value' and 'isEmpty' fields"
 exit $fail

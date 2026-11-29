@@ -112,6 +112,7 @@ struct GccBackend::Impl {
             case TypeKind::String: return ptrTy;
             case TypeKind::Ptr: return ptrTy;
             case TypeKind::Function: return ptrTy;
+            case TypeKind::Box: return ptrTy;
             case TypeKind::Struct: {
                 auto it = structTypes.find(t.structName);
                 return it != structTypes.end() ? gcc_jit_struct_as_type(it->second) : i64Ty;
@@ -195,7 +196,7 @@ struct GccBackend::Impl {
     gcc_jit_rvalue* constI64(long v) { return gcc_jit_context_new_rvalue_from_long(ctxt, i64Ty, v); }
 
     bool needsDrop(const Type& type) {
-        if (type.kind == TypeKind::String || type.kind == TypeKind::Function) return true;
+        if (type.kind == TypeKind::String || type.kind == TypeKind::Function || type.kind == TypeKind::Box) return true;
         if (type.kind == TypeKind::Array) return needsDrop(*type.elementType);
         if (type.kind != TypeKind::Struct) return false;
         auto found = checker.structs().find(type.structName);
@@ -204,6 +205,11 @@ struct GccBackend::Impl {
             if (needsDrop(field.second)) return true;
         }
         return false;
+    }
+
+    gcc_jit_rvalue* isNull(gcc_jit_rvalue* pointer) {
+        return gcc_jit_context_new_comparison(ctxt, loc, GCC_JIT_COMPARISON_EQ, bitcast(pointer, ptrTy),
+                                              gcc_jit_context_null(ctxt, ptrTy));
     }
 
     gcc_jit_function* newDropFunction() {
@@ -248,6 +254,16 @@ struct GccBackend::Impl {
                 callRt("agn_rt_free", voidTy, {ptrTy}, {bitcast(loadFrom(value, ptrTy), ptrTy)});
             } else if (type.kind == TypeKind::Function) {
                 callRt("agn_rt_drop_closure", voidTy, {ptrTy}, {bitcast(loadFrom(value, ptrTy), ptrTy)});
+            } else if (type.kind == TypeKind::Box) {
+                auto* box = materialize(loadFrom(value, ptrTy), ptrTy);
+                auto* fullBB = gcc_jit_function_new_block(curFn, "full");
+                auto* doneBB = gcc_jit_function_new_block(curFn, "done");
+                endWithConditional(isNull(box), doneBB, fullBB);
+                switchBlock(fullBB);
+                emitDrop(box, *type.pointee);
+                callRt("agn_rt_free", voidTy, {ptrTy}, {box});
+                endWithJump(doneBB);
+                switchBlock(doneBB);
             } else if (type.kind == TypeKind::Struct) {
                 auto& fields = checker.structs().at(type.structName);
                 auto* structGcc = structTypes.at(type.structName);
@@ -328,6 +344,34 @@ struct GccBackend::Impl {
             }
         }
         temps.clear();
+    }
+
+    TypedValue genBox(ast::BoxExpr& expr) {
+        auto value = genExpr(*expr.value);
+        auto* stored = materialize(value.value, gccType(value.type));
+        auto* memory = materialize(callRtAlloc(constI64(long(typeSize(value.type)))), ptrTy);
+        auto* typed = bitcast(memory, gcc_jit_type_get_pointer(gccType(value.type)));
+        gcc_jit_block_add_assignment(curBlock, loc, gcc_jit_rvalue_dereference(typed, loc), stored);
+        Type box{TypeKind::Box};
+        box.pointee = std::make_shared<Type>(value.type);
+        return TypedValue{memory, box};
+    }
+
+    TypedValue boxedAddress(ast::UnboxExpr& expr) {
+        auto box = genExpr(*expr.box);
+        auto* pointer = materialize(bitcast(box.value, ptrTy), ptrTy);
+        callRt("agn_rt_check_box", voidTy, {ptrTy}, {pointer});
+        return pointerTo(pointer, *box.type.pointee);
+    }
+
+    TypedValue genUnbox(ast::UnboxExpr& expr) {
+        if (expr.testEmpty) {
+            auto* test = isNull(genExpr(*expr.box).value);
+            return TypedValue{materialize(test, boolTy), Type{TypeKind::Bool}};
+        }
+        auto address = boxedAddress(expr);
+        Type type = *address.type.pointee;
+        return TypedValue{loadFrom(address.value, gccType(type)), type};
     }
 
     TypedValue genTemp(ast::TempExpr& expr) {
@@ -1082,6 +1126,7 @@ struct GccBackend::Impl {
             return pointerTo(gcc_jit_lvalue_get_address(element, loc), *lv.type.elementType);
         }
         if (auto* deref = std::get_if<ast::DerefExpr>(&expr.node)) return genExpr(*deref->operand);
+        if (auto* unbox = std::get_if<ast::UnboxExpr>(&expr.node)) return boxedAddress(*unbox);
         auto value = genExpr(expr);
         return pointerTo(value.value, value.type);
     }
@@ -1153,6 +1198,8 @@ struct GccBackend::Impl {
     }
 
     TypedValue genExpr(ast::Expression& expr) {
+        if (auto* n = std::get_if<ast::BoxExpr>(&expr.node)) return genBox(*n);
+        if (auto* n = std::get_if<ast::UnboxExpr>(&expr.node)) return genUnbox(*n);
         if (auto* n = std::get_if<ast::TempExpr>(&expr.node)) return genTemp(*n);
         if (auto* n = std::get_if<ast::MoveExpr>(&expr.node)) return genMove(*n);
         if (auto* n = std::get_if<ast::ReplaceExpr>(&expr.node)) return genReplace(*n);

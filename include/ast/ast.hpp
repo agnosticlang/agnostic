@@ -135,6 +135,15 @@ struct ReplaceExpr {
     std::unique_ptr<Expression> value;
 };
 
+struct BoxExpr {
+    std::unique_ptr<Expression> value;
+};
+
+struct UnboxExpr {
+    std::unique_ptr<Expression> box;
+    bool testEmpty = false;
+};
+
 struct TempExpr {
     std::unique_ptr<Expression> operand;
 };
@@ -177,7 +186,7 @@ struct Expression {
         NumberExpr, FloatExpr, BoolExpr, StringExpr, TemplateStringExpr, IdentifierExpr,
         BinaryExpr, UnaryExpr, CallExpr, MethodCallExpr, ArrayAccessExpr,
         StringIndexExpr, AddressOfExpr, DerefExpr, FieldAccessExpr,
-        FunctionLiteralExpr, StructLiteralExpr, CastExpr, SliceExpr, MakeSliceExpr, ElementPtrExpr, ArgModeExpr, ReplaceExpr, SwapExpr, TempExpr, MoveExpr> node;
+        FunctionLiteralExpr, StructLiteralExpr, CastExpr, SliceExpr, MakeSliceExpr, ElementPtrExpr, ArgModeExpr, ReplaceExpr, SwapExpr, TempExpr, MoveExpr, BoxExpr, UnboxExpr> node;
 };
 
 struct VarDeclStmt {

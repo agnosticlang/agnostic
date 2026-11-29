@@ -32,6 +32,11 @@ const ast::Expression& unwrapped(const ast::Expression& expr) {
 
 std::optional<Path> pathOf(const ast::Expression& expr) {
     if (auto* n = std::get_if<ast::MoveExpr>(&expr.node)) return pathOf(*n->operand);
+    if (auto* n = std::get_if<ast::UnboxExpr>(&expr.node)) {
+        auto path = pathOf(*n->box);
+        if (path) path->parts.push_back("value");
+        return path;
+    }
     if (auto* n = std::get_if<ast::IdentifierExpr>(&expr.node)) return Path{n->name, {}};
     if (auto* n = std::get_if<ast::AddressOfExpr>(&expr.node)) return pathOf(*n->operand);
     if (auto* n = std::get_if<ast::FieldAccessExpr>(&expr.node)) {
@@ -82,6 +87,10 @@ void collectExclusive(const ast::Expression& expr, std::vector<Path>& out) {
         visit(*n->high);
     } else if (auto* n = std::get_if<ast::FunctionLiteralExpr>(&node)) {
         for (auto& name : n->capturedVars) add(Path{name, {}});
+    } else if (auto* n = std::get_if<ast::BoxExpr>(&node)) {
+        visit(*n->value);
+    } else if (auto* n = std::get_if<ast::UnboxExpr>(&node)) {
+        visit(*n->box);
     } else if (auto* n = std::get_if<ast::CallExpr>(&node)) {
         for (auto& arg : n->args) visit(arg);
     } else if (auto* n = std::get_if<ast::MethodCallExpr>(&node)) {

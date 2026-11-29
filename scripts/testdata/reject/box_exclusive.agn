@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+struct Node {
+    name string
+    next Box<Node>
+}
+
+func both(a mut string, b own Box<string>) {}
+
+func peek(b Box<int>) {
+    
+}
+
+func main() {
+    var b Box<string> = box("a" ++ "b")
+    both(mut b.value, own b)
+}
