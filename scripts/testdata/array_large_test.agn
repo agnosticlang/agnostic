@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+struct Big {
+    data [100000]int
+}
+
+func fill(values mut [100000]int) {
+    values[99999] = 3
+}
+
+func last(values []int) -> int {
+    return values[values.len - 1]
+}
+
+func main() {
+    var local [100000]int
+    var big Big
+    fill(mut local)
+    fill(mut big.data)
+    stdio.Println(last(local[:]) + last(big.data[:]))
+}

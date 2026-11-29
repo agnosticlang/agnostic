@@ -44,7 +44,11 @@ std::optional<Path> pathOf(const ast::Expression& expr) {
         if (path) path->parts.push_back(n->field);
         return path;
     }
-    if (auto* n = std::get_if<ast::ArrayAccessExpr>(&expr.node)) return Path{n->name, {"[]"}};
+    if (auto* n = std::get_if<ast::ArrayAccessExpr>(&expr.node)) {
+        auto path = pathOf(*n->object);
+        if (path) path->parts.push_back("[]");
+        return path;
+    }
     if (auto* n = std::get_if<ast::DerefExpr>(&expr.node)) {
         auto* element = std::get_if<ast::ElementPtrExpr>(&n->operand->node);
         if (!element) return std::nullopt;
@@ -55,7 +59,8 @@ std::optional<Path> pathOf(const ast::Expression& expr) {
     if (auto* n = std::get_if<ast::MakeSliceExpr>(&expr.node)) {
         auto path = pathOf(*n->data);
         if (!path) return path;
-        if (!path->parts.empty() && path->parts.back() == "data") path->parts.back() = "[]";
+        bool sliceData = !std::get_if<ast::AddressOfExpr>(&n->data->node);
+        if (sliceData && !path->parts.empty() && path->parts.back() == "data") path->parts.back() = "[]";
         else path->parts.push_back("[]");
         return path;
     }
@@ -107,7 +112,10 @@ void collectExclusive(const ast::Expression& expr, std::vector<Path>& out) {
     } else if (auto* n = std::get_if<ast::FieldAccessExpr>(&node)) {
         visit(*n->object);
     } else if (auto* n = std::get_if<ast::ArrayAccessExpr>(&node)) {
+        visit(*n->object);
         visit(*n->index);
+    } else if (auto* n = std::get_if<ast::ArrayLiteralExpr>(&node)) {
+        for (auto& element : n->elements) visit(element);
     } else if (auto* n = std::get_if<ast::StructLiteralExpr>(&node)) {
         for (auto& [name, value] : n->fields) visit(value);
     } else if (auto* n = std::get_if<ast::ReplaceExpr>(&node)) {

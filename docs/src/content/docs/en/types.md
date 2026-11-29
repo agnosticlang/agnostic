@@ -59,17 +59,36 @@ var p *u8 = &buf
 
 ## Arrays
 
-Fixed size, declared with the size and element type before the variable is usable:
+`[N]T` is a fixed-size array of `N` values of type `T`. It can be the type of a variable, field, parameter, or return value. `N` is a positive integer literal, a constant, or a `comptime` parameter.
 
 ```agn
-var arr [8]int
-arr[0] = 5
-var first int = arr[0]
+const SIZE = 3
+
+struct Grid {
+    cells [SIZE][SIZE]int
+}
+
+func first(values [3]int) int {
+    return values[0]
+}
+
+func main() {
+    var a = [1, 2, 3]            // [3]i64
+    var b [SIZE]u8 = [10, 20, 'a']
+    var rows [2][3]int = [
+        [1, 2, 3],
+        [4, 5, 6],
+    ]
+    var grid Grid
+    grid.cells[1][2] = a[0] + first(rows[1])
+}
 ```
 
-Array size is a compile-time integer literal. There is no array literal syntax; every element is set individually or in a loop.
+An array literal lists every element. All elements have one type, and integer constants take the type the literal is used as. An empty literal is not allowed. An array declared without a value gets zero elements.
 
-Indexing is checked. A constant index out of range is a compile error. Any other bad index stops the program with `fatal error: index out of range`.
+An array is a value: assigning it or passing it makes a copy, or moves it when its elements are moved types. A `mut` parameter changes the caller's array. A value with more than 4096 elements cannot be copied; pass it as `mut` or as a [slice](#slices).
+
+Indexing is checked. A constant index outside the array is a compile error. Any other bad index stops the program with `fatal error: index out of range`.
 
 ## Structs
 

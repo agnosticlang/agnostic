@@ -128,6 +128,16 @@ static std::string conversionHint(const Type& from, const Type& to) {
 }
 
 static bool assignable(const ast::Expression& expr, const Type& from, const Type& to) {
+    if (auto* temp = std::get_if<ast::TempExpr>(&expr.node)) return assignable(*temp->operand, from, to);
+    auto* literal = std::get_if<ast::ArrayLiteralExpr>(&expr.node);
+    if (literal && from.kind == TypeKind::Array && to.kind == TypeKind::Array) {
+        if (from.arraySize != to.arraySize) return false;
+        for (auto& element : literal->elements) {
+            if (!assignable(element, *from.elementType, *to.elementType)) return false;
+        }
+        literal->elementType = to.elementType->toString();
+        return true;
+    }
     if (from.canAssignTo(to)) return true;
     auto value = integerConstant(expr);
     return value && constantFits(*value, to);
@@ -190,7 +200,7 @@ std::string Type::toString() const {
         case TypeKind::Void: return "void";
         case TypeKind::Ptr: return "*" + pointee->toString();
         case TypeKind::Box: return "Box<" + pointee->toString() + ">";
-        case TypeKind::Array: return "[" + elementType->toString() + ";" + std::to_string(arraySize) + "]";
+        case TypeKind::Array: return "[" + std::to_string(arraySize) + "]" + elementType->toString();
         case TypeKind::Struct: case TypeKind::Enum:
             return isSlice() ? "[]" + elementType->toString() : structName;
         case TypeKind::Function: {
@@ -261,6 +271,14 @@ Type TypeChecker::parseTypeStr(const std::string& s, size_t& pos, std::vector<st
         Type t;
         t.kind = TypeKind::Ptr;
         t.pointee = std::make_shared<Type>(parseTypeStr(s, pos, unresolved));
+        return t;
+    }
+    if (pos < s.size() && s[pos] == '[') {
+        size_t close = s.find(']', pos);
+        Type t{TypeKind::Array};
+        t.arraySize = std::strtoull(s.c_str() + pos + 1, nullptr, 10);
+        pos = close + 1;
+        t.elementType = std::make_shared<Type>(parseTypeStr(s, pos, unresolved));
         return t;
     }
     if (s.compare(pos, 4, "Box<") == 0) {
@@ -438,7 +456,7 @@ static std::string placeRoot(const ast::Expression& expr) {
     if (auto* n = std::get_if<ast::UnboxExpr>(&expr.node)) return n->testEmpty ? "" : placeRoot(*n->box);
     if (auto* n = std::get_if<ast::IdentifierExpr>(&expr.node)) return n->name;
     if (auto* n = std::get_if<ast::FieldAccessExpr>(&expr.node)) return placeRoot(*n->object);
-    if (auto* n = std::get_if<ast::ArrayAccessExpr>(&expr.node)) return n->name;
+    if (auto* n = std::get_if<ast::ArrayAccessExpr>(&expr.node)) return placeRoot(*n->object);
     if (auto* n = std::get_if<ast::DerefExpr>(&expr.node)) {
         if (auto* element = std::get_if<ast::ElementPtrExpr>(&n->operand->node)) return placeRoot(*element->data);
     }
@@ -472,6 +490,7 @@ void TypeChecker::checkArgumentMode(ast::Expression& arg, ast::ParamMode mode, c
     std::string root = placeRoot(arg);
 
     if (mode == ast::ParamMode::Read) {
+        checkCopySize(paramType);
         if (written) addError(what + " is read-only, remove 'mut' or 'own'");
         return;
     }
@@ -852,12 +871,6 @@ void TypeChecker::checkStatement(ast::Statement& stmt) {
         }
         return;
     }
-    if (auto* n = std::get_if<ast::ArrayDeclStmt>(&stmt.node)) {
-        Type elem = resolveDeclaredType(n->elementType, "for the elements of array '" + n->name + "'");
-        Type arr; arr.kind = TypeKind::Array; arr.elementType = std::make_shared<Type>(elem); arr.arraySize = n->size;
-        declareVar(n->name, arr);
-        return;
-    }
     if (auto* n = std::get_if<ast::AssignmentStmt>(&stmt.node)) {
         Type exprType = checkExpression(n->value);
         auto varType = lookupVar(n->name);
@@ -878,39 +891,8 @@ void TypeChecker::checkStatement(ast::Statement& stmt) {
         }
         return;
     }
-    if (auto* n = std::get_if<ast::ArrayAssignmentStmt>(&stmt.node)) {
-        auto varType = lookupVar(n->name);
-        if (!varType) { addError("variable '" + n->name + "' not declared" + didYouMean(n->name, visibleVarNames())); return; }
-        requireMutable(n->name, "modify");
-        useVar(n->name);
-        if (varType->isSlice()) {
-            Type element = *varType->elementType;
-            checkIntegerBound(checkExpression(n->index), "slice index");
-            Type valueType = checkExpression(n->value);
-            if (!assignable(n->value, valueType, element)) {
-                addError("type mismatch in slice assignment: expected " + element.toString() + ", got " +
-                          valueType.toString() + conversionHint(n->value, valueType, element));
-            }
-            consume(n->value, valueType);
-            auto target = elementPointer(n->name, *varType, std::make_unique<ast::Expression>(std::move(n->index)));
-            ast::PointerAssignmentStmt store{std::move(target), std::move(n->value)};
-            stmt.node = std::move(store);
-            return;
-        }
-        if (varType->kind == TypeKind::String) {
-            addError("strings cannot be modified, build a new string with '++'");
-            return;
-        }
-        if (varType->kind != TypeKind::Array) { addError("cannot index into non-array type " + varType->toString()); return; }
-        Type indexType = checkExpression(n->index);
-        if (!indexType.isNumeric()) addError("array index must be numeric");
-        checkConstantIndex(n->index, *varType);
-        Type valueType = checkExpression(n->value);
-        consume(n->value, valueType);
-        if (!assignable(n->value, valueType, *varType->elementType)) {
-            addError("type mismatch in array assignment: expected " + varType->elementType->toString() +
-                      ", got " + valueType.toString() + conversionHint(n->value, valueType, *varType->elementType));
-        }
+    if (std::get_if<ast::ArrayAssignmentStmt>(&stmt.node)) {
+        checkElementAssignment(stmt);
         return;
     }
     if (auto* n = std::get_if<ast::UnsafeStmt>(&stmt.node)) {
@@ -1275,6 +1257,24 @@ void TypeChecker::checkPendingInstantiations() {
     pendingStructs_.clear();
 }
 
+static constexpr size_t kMaxCopiedElements = 4096;
+
+size_t TypeChecker::copiedElements(const Type& type) const {
+    if (type.kind == TypeKind::Array) return type.arraySize * copiedElements(*type.elementType);
+    if (type.kind != TypeKind::Struct || type.isSlice()) return 1;
+    auto found = structs_.find(type.structName);
+    if (found == structs_.end()) return 1;
+    size_t total = 0;
+    for (auto& [name, field] : found->second) total += copiedElements(field);
+    return total;
+}
+
+void TypeChecker::checkCopySize(const Type& type) {
+    if (copiedElements(type) <= kMaxCopiedElements) return;
+    addError("a value of type " + type.toString() + " is too large to copy (more than " +
+             std::to_string(kMaxCopiedElements) + " elements), pass it as 'mut' or as a slice");
+}
+
 static std::unique_ptr<ast::Expression> boxed(ast::Expression expr) {
     return std::make_unique<ast::Expression>(std::move(expr));
 }
@@ -1309,46 +1309,118 @@ void TypeChecker::checkIntegerBound(const Type& type, const std::string& what) {
 Type TypeChecker::checkIndex(ast::Expression& expr) {
     auto& access = std::get<ast::ArrayAccessExpr>(expr.node);
     Type indexType = checkExpression(*access.index);
-    auto varType = lookupVar(access.name);
-    if (!varType) {
-        addError("variable '" + access.name + "' not declared" + didYouMean(access.name, visibleVarNames()));
-        return Type{TypeKind::Unknown};
+    if (auto* name = std::get_if<ast::IdentifierExpr>(&access.object->node)) {
+        auto varType = lookupVar(name->name);
+        if (varType && varType->isSlice()) {
+            std::string slice = name->name;
+            useVar(slice);
+            checkIntegerBound(indexType, "slice index");
+            auto pointer = boxed(elementPointer(slice, *varType, std::move(access.index)));
+            expr.node = ast::DerefExpr{std::move(pointer)};
+            return *varType->elementType;
+        }
     }
-    useVar(access.name);
-    if (varType->isSlice()) {
-        checkIntegerBound(indexType, "slice index");
-        auto pointer = boxed(elementPointer(access.name, *varType, std::move(access.index)));
-        expr.node = ast::DerefExpr{std::move(pointer)};
-        return *varType->elementType;
-    }
-    if (varType->kind == TypeKind::String) {
+    Type objectType = checkExpression(*access.object);
+    if (objectType.kind == TypeKind::Unknown) return objectType;
+    if (objectType.kind == TypeKind::String) {
         checkIntegerBound(indexType, "string index");
-        auto text = boxed(ast::Expression{ast::IdentifierExpr{access.name}});
+        auto text = std::move(access.object);
         auto index = std::move(access.index);
         expr.node = ast::StringIndexExpr{std::move(text), std::move(index)};
         return Type{TypeKind::U8};
     }
     if (!indexType.isNumeric()) addError("array index must be numeric, got " + indexType.toString());
-    if (varType->kind != TypeKind::Array) {
-        addError("cannot index into non-array type " + varType->toString());
+    if (objectType.kind != TypeKind::Array) {
+        addError("cannot index into non-array type " + objectType.toString());
         return Type{TypeKind::Unknown};
     }
-    checkConstantIndex(*access.index, *varType);
-    return *varType->elementType;
+    checkConstantIndex(*access.index, objectType);
+    return *objectType.elementType;
+}
+
+void TypeChecker::checkElementAssignment(ast::Statement& stmt) {
+    auto& assignment = std::get<ast::ArrayAssignmentStmt>(stmt.node);
+    Type valueType = checkExpression(assignment.value);
+    consume(assignment.value, valueType);
+    ast::Expression element{ast::ArrayAccessExpr{boxed(std::move(assignment.object)),
+                                                 boxed(std::move(assignment.index))}};
+    Type elementType = checkIndex(element);
+    ast::Expression value = std::move(assignment.value);
+    if (std::get_if<ast::StringIndexExpr>(&element.node)) {
+        addError("strings cannot be modified, build a new string with '++'");
+        return;
+    }
+    if (elementType.kind == TypeKind::Unknown) return;
+    std::string root = placeRoot(element);
+    if (root.empty()) {
+        addError("cannot assign to an element of a temporary value");
+        return;
+    }
+    requireMutable(root, "modify");
+    if (!assignable(value, valueType, elementType)) {
+        addError("type mismatch in element assignment: expected " + elementType.toString() + ", got " +
+                  valueType.toString() + conversionHint(value, valueType, elementType));
+    }
+    ast::Expression target;
+    if (auto* deref = std::get_if<ast::DerefExpr>(&element.node)) {
+        target = std::move(*deref->operand);
+    } else {
+        target = ast::Expression{ast::AddressOfExpr{boxed(std::move(element))}};
+    }
+    stmt.node = ast::PointerAssignmentStmt{std::move(target), std::move(value)};
+}
+
+Type TypeChecker::checkArrayLiteral(ast::ArrayLiteralExpr& literal) {
+    if (literal.elements.empty()) {
+        addError("an array literal needs at least one element");
+        return Type{TypeKind::Unknown};
+    }
+    std::vector<Type> types;
+    for (auto& element : literal.elements) {
+        types.push_back(checkExpression(element));
+        consume(element, types.back());
+    }
+    size_t basis = 0;
+    for (size_t i = 0; i < types.size(); i++) {
+        if (integerConstant(literal.elements[i])) continue;
+        basis = i;
+        if (types[i].kind == TypeKind::F64) break;
+    }
+    Type elementType = types[basis];
+    for (size_t i = 0; i < types.size(); i++) {
+        if (types[i].kind == TypeKind::Unknown || elementType.kind == TypeKind::Unknown) {
+            return Type{TypeKind::Unknown};
+        }
+        if (!assignable(literal.elements[i], types[i], elementType)) {
+            addError("array literal mixes " + elementType.toString() + " and " + types[i].toString());
+            return Type{TypeKind::Unknown};
+        }
+    }
+    rejectSlice(elementType, "an array element");
+    literal.elementType = elementType.toString();
+    Type array{TypeKind::Array};
+    array.elementType = std::make_shared<Type>(elementType);
+    array.arraySize = literal.elements.size();
+    return array;
 }
 
 Type TypeChecker::checkSlice(ast::Expression& expr) {
     auto& source = std::get<ast::SliceExpr>(expr.node);
     if (source.low) checkIntegerBound(checkExpression(*source.low), "slice bound");
     if (source.high) checkIntegerBound(checkExpression(*source.high), "slice bound");
-    auto varType = lookupVar(source.name);
-    if (!varType) {
-        addError("variable '" + source.name + "' not declared" + didYouMean(source.name, visibleVarNames()));
-        return Type{TypeKind::Unknown};
+    auto* name = std::get_if<ast::IdentifierExpr>(&source.object->node);
+    std::string variable = name ? name->name : "";
+    std::optional<Type> sourceType;
+    if (name) sourceType = lookupVar(variable);
+    if (sourceType) {
+        useVar(variable);
+    } else {
+        sourceType = checkExpression(*source.object);
+        if (sourceType->kind == TypeKind::Unknown) return *sourceType;
     }
-    useVar(source.name);
-    bool fromArray = varType->kind == TypeKind::Array;
-    bool fromPointer = varType->kind == TypeKind::Ptr;
+    bool fromArray = sourceType->kind == TypeKind::Array;
+    bool fromPointer = name && sourceType->kind == TypeKind::Ptr;
+    bool fromSlice = name && sourceType->isSlice();
     if (fromPointer) {
         requireUnsafe("building a slice from a raw pointer");
         if (!source.high) {
@@ -1356,27 +1428,26 @@ Type TypeChecker::checkSlice(ast::Expression& expr) {
             return Type{TypeKind::Unknown};
         }
     }
-    if (!fromArray && !fromPointer && !varType->isSlice()) {
-        addError("cannot slice type " + varType->toString());
+    if (!fromArray && !fromPointer && !fromSlice) {
+        addError("cannot slice type " + sourceType->toString());
         return Type{TypeKind::Unknown};
     }
-    Type slice = sliceType(fromPointer ? *varType->pointee : *varType->elementType);
+    Type slice = sliceType(fromPointer ? *sourceType->pointee : *sourceType->elementType);
     auto length = [&]() {
-        if (fromArray) return numberExpr(static_cast<int64_t>(varType->arraySize));
+        if (fromArray) return numberExpr(static_cast<int64_t>(sourceType->arraySize));
         if (fromPointer) return numberExpr(INT64_MAX);
-        return fieldOf(source.name, "len");
+        return fieldOf(variable, "len");
     };
+    auto high = source.high ? std::move(source.high) : length();
     std::unique_ptr<ast::Expression> data;
     if (fromArray) {
-        auto array = boxed(ast::Expression{ast::IdentifierExpr{source.name}});
-        data = boxed(ast::Expression{ast::AddressOfExpr{std::move(array)}});
+        data = boxed(ast::Expression{ast::AddressOfExpr{std::move(source.object)}});
     } else if (fromPointer) {
-        data = boxed(ast::Expression{ast::IdentifierExpr{source.name}});
+        data = std::move(source.object);
     } else {
-        data = fieldOf(source.name, "data");
+        data = fieldOf(variable, "data");
     }
     auto low = source.low ? std::move(source.low) : numberExpr(0);
-    auto high = source.high ? std::move(source.high) : length();
     ast::MakeSliceExpr made{std::move(data), std::move(low), std::move(high), length(),
                             slice.elementType->toString(), slice.structName, fromPointer};
     expr.node = std::move(made);
@@ -1439,7 +1510,8 @@ bool TypeChecker::createsOwnedValue(const ast::Expression& expr) {
     return std::get_if<ast::CallExpr>(&expr.node) || std::get_if<ast::MethodCallExpr>(&expr.node) ||
            std::get_if<ast::BinaryExpr>(&expr.node) || std::get_if<ast::TemplateStringExpr>(&expr.node) ||
            std::get_if<ast::FunctionLiteralExpr>(&expr.node) || std::get_if<ast::StructLiteralExpr>(&expr.node) ||
-           std::get_if<ast::ReplaceExpr>(&expr.node) || std::get_if<ast::BoxExpr>(&expr.node);
+           std::get_if<ast::ReplaceExpr>(&expr.node) || std::get_if<ast::BoxExpr>(&expr.node) ||
+           std::get_if<ast::ArrayLiteralExpr>(&expr.node);
 }
 
 Type TypeChecker::checkExpression(ast::Expression& expr) {
@@ -1818,6 +1890,7 @@ Type TypeChecker::checkExpressionNode(ast::Expression& expr) {
 
     if (std::get_if<ast::ArrayAccessExpr>(&expr.node)) return checkIndex(expr);
     if (std::get_if<ast::SliceExpr>(&expr.node)) return checkSlice(expr);
+    if (auto* n = std::get_if<ast::ArrayLiteralExpr>(&expr.node)) return checkArrayLiteral(*n);
 
     if (auto* n = std::get_if<ast::StringIndexExpr>(&expr.node)) {
         checkExpression(*n->str);

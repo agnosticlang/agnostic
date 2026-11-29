@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+func f(a [4097]int) {
+}
+
+func main() {
+    var a [4097]int
+    f(a)
+}

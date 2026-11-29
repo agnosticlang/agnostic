@@ -131,7 +131,16 @@ ast::ConstDecl Parser::parseConstDecl() {
 
 std::optional<std::string> Parser::tryParseType() {
     if (current().kind == TokenKind::LBracket && peek(1).kind != TokenKind::RBracket) {
-        error("a fixed array type '[N]T' is only allowed in a variable declaration");
+        advance();
+        std::string size;
+        if (current().kind == TokenKind::Number) size = std::to_string(current().number);
+        else if (current().kind == TokenKind::Identifier) size = current().text;
+        else error("expected an array size, a number or a constant");
+        advance();
+        expect(TokenKind::RBracket);
+        auto element = tryParseType();
+        if (!element) error("expected an element type after the array size");
+        return "[" + size + "]" + *element;
     }
     if (current().kind == TokenKind::LBracket && peek(1).kind == TokenKind::RBracket) {
         advance();
@@ -525,6 +534,7 @@ static bool canRepeat(const ast::Expression& target) {
     if (auto* pointer = std::get_if<ast::DerefExpr>(&target.node)) return canRepeat(*pointer->operand);
     if (auto* field = std::get_if<ast::FieldAccessExpr>(&target.node)) return canRepeat(*field->object);
     if (auto* element = std::get_if<ast::ArrayAccessExpr>(&target.node)) {
+        if (!canRepeat(*element->object)) return false;
         return std::get_if<ast::NumberExpr>(&element->index->node) ||
                std::get_if<ast::IdentifierExpr>(&element->index->node);
     }
@@ -568,7 +578,7 @@ ast::Statement Parser::assignment(ast::Expression target, ast::Expression value,
     }
     if (auto* element = std::get_if<ast::ArrayAccessExpr>(&target.node)) {
         return ast::Statement{
-            ast::ArrayAssignmentStmt{element->name, std::move(*element->index), std::move(value)}};
+            ast::ArrayAssignmentStmt{std::move(*element->object), std::move(*element->index), std::move(value)}};
     }
     if (auto* field = std::get_if<ast::FieldAccessExpr>(&target.node)) {
         return ast::Statement{
@@ -587,24 +597,6 @@ ast::Statement Parser::parseVarDecl() {
     advance();
 
     if (current().kind == TokenKind::Colon) advance();
-
-    if (current().kind == TokenKind::LBracket && peek(1).kind != TokenKind::RBracket) {
-        advance();
-        size_t size = 0;
-        std::string sizeName;
-        if (current().kind == TokenKind::Number) size = static_cast<size_t>(current().number);
-        else if (current().kind == TokenKind::Identifier) sizeName = current().text;
-        else error("expected array size");
-        advance();
-        expect(TokenKind::RBracket);
-        if (current().kind != TokenKind::Identifier) error("expected array element type");
-        std::string elementType = current().text;
-        advance();
-        if (current().kind == TokenKind::Assign) {
-            error("array literals are not supported, set the elements one by one");
-        }
-        return ast::Statement{ast::ArrayDeclStmt{name, elementType, size, sizeName}};
-    }
 
     std::string varType = tryParseType().value_or("");
 
@@ -1014,25 +1006,29 @@ std::pair<std::string, std::optional<ast::FormatSpec>> Parser::parseFormatSpec(c
     return {exprPart, spec};
 }
 
-ast::Expression Parser::parseIndexOrSlice(const std::string& name) {
+ast::Expression Parser::parseIndexOrSlice(ast::Expression object) {
     expect(TokenKind::LBracket);
     std::unique_ptr<ast::Expression> low;
     if (current().kind != TokenKind::Colon) {
         low = box(parseExpression());
         if (current().kind != TokenKind::Colon) {
             expect(TokenKind::RBracket);
-            return ast::Expression{ast::ArrayAccessExpr{name, std::move(low)}};
+            return ast::Expression{ast::ArrayAccessExpr{box(std::move(object)), std::move(low)}};
         }
     }
     advance();
     std::unique_ptr<ast::Expression> high;
     if (current().kind != TokenKind::RBracket) high = box(parseExpression());
     expect(TokenKind::RBracket);
-    return ast::Expression{ast::SliceExpr{name, std::move(low), std::move(high)}};
+    return ast::Expression{ast::SliceExpr{box(std::move(object)), std::move(low), std::move(high)}};
 }
 
 ast::Expression Parser::parsePostfix(ast::Expression expr) {
-    while (current().kind == TokenKind::Dot) {
+    while (current().kind == TokenKind::Dot || current().kind == TokenKind::LBracket) {
+        if (current().kind == TokenKind::LBracket) {
+            expr = parseIndexOrSlice(std::move(expr));
+            continue;
+        }
         advance();
         if (current().kind != TokenKind::Identifier) error("expected member name after '.'");
         std::string member = current().text;
@@ -1123,7 +1119,9 @@ ast::Expression Parser::parsePrimary() {
                 return parsePostfix(ast::Expression{ast::CallExpr{name, parseArgList()}});
             }
 
-            if (current().kind == TokenKind::LBracket) return parsePostfix(parseIndexOrSlice(name));
+            if (current().kind == TokenKind::LBracket) {
+                return parsePostfix(ast::Expression{ast::IdentifierExpr{name}});
+            }
 
             if (current().kind == TokenKind::LeftBrace && !noStructLiteral_) {
                 advance();
@@ -1156,8 +1154,23 @@ ast::Expression Parser::parsePrimary() {
             expect(TokenKind::RightParen);
             return parsePostfix(std::move(expr));
         }
-        case TokenKind::LBracket:
-            error("array literals are not supported, declare 'var a [N]T' and set its elements");
+        case TokenKind::LBracket: {
+            advance();
+            skipNewlines();
+            bool saved = noStructLiteral_;
+            noStructLiteral_ = false;
+            ast::ArrayLiteralExpr literal;
+            while (current().kind != TokenKind::RBracket) {
+                literal.elements.push_back(parseExpression());
+                skipNewlines();
+                if (current().kind != TokenKind::Comma) break;
+                advance();
+                skipNewlines();
+            }
+            expect(TokenKind::RBracket);
+            noStructLiteral_ = saved;
+            return parsePostfix(ast::Expression{std::move(literal)});
+        }
         case TokenKind::Semicolon:
             error("';' is not used, end a statement with a new line");
         case TokenKind::Colon:

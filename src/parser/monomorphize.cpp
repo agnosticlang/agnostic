@@ -196,14 +196,16 @@ ast::Expression cloneExpr(const ast::Expression& e) {
                 out.node = std::move(copy);
             } else if constexpr (std::is_same_v<T, ast::ArrayAccessExpr>) {
                 ast::ArrayAccessExpr copy;
-                copy.name = node.name;
+                copy.object = std::make_unique<ast::Expression>(cloneExpr(*node.object));
                 copy.index = std::make_unique<ast::Expression>(cloneExpr(*node.index));
                 out.node = std::move(copy);
+            } else if constexpr (std::is_same_v<T, ast::ArrayLiteralExpr>) {
+                out.node = ast::ArrayLiteralExpr{cloneExprs(node.elements), node.elementType};
             } else if constexpr (std::is_same_v<T, ast::ArgModeExpr>) {
                 out.node = ast::ArgModeExpr{node.mode, std::make_unique<ast::Expression>(cloneExpr(*node.operand))};
             } else if constexpr (std::is_same_v<T, ast::SliceExpr>) {
                 ast::SliceExpr copy;
-                copy.name = node.name;
+                copy.object = std::make_unique<ast::Expression>(cloneExpr(*node.object));
                 if (node.low) copy.low = std::make_unique<ast::Expression>(cloneExpr(*node.low));
                 if (node.high) copy.high = std::make_unique<ast::Expression>(cloneExpr(*node.high));
                 out.node = std::move(copy);
@@ -261,19 +263,14 @@ ast::Statement cloneStmt(const ast::Statement& s) {
                 copy.varType = node.varType;
                 if (node.value) copy.value = cloneExpr(*node.value);
                 out.node = std::move(copy);
-            } else if constexpr (std::is_same_v<T, ast::ArrayDeclStmt>) {
-                out.node = node;
             } else if constexpr (std::is_same_v<T, ast::AssignmentStmt>) {
                 ast::AssignmentStmt copy;
                 copy.name = node.name;
                 copy.value = cloneExpr(node.value);
                 out.node = std::move(copy);
             } else if constexpr (std::is_same_v<T, ast::ArrayAssignmentStmt>) {
-                ast::ArrayAssignmentStmt copy;
-                copy.name = node.name;
-                copy.index = cloneExpr(node.index);
-                copy.value = cloneExpr(node.value);
-                out.node = std::move(copy);
+                out.node = ast::ArrayAssignmentStmt{cloneExpr(node.object), cloneExpr(node.index),
+                                                    cloneExpr(node.value)};
             } else if constexpr (std::is_same_v<T, ast::PointerAssignmentStmt>) {
                 ast::PointerAssignmentStmt copy;
                 copy.target = cloneExpr(node.target);
@@ -414,6 +411,8 @@ std::string instantiateStruct(const std::string& name, const std::vector<std::st
 
     st.inProgress.insert(mangled);
     SourcePos savedPos = st.pos;
+    std::vector<ConstScope> savedScopes = std::exchange(
+        st.scopes, {tmpl.module.empty() ? st.globals : st.moduleConsts[tmpl.module]});
     std::vector<ast::Parameter> concreteFields;
     for (auto& f : tmpl.fields) {
         st.pos = SourcePos{tmpl.name, f.line, f.column};
@@ -421,6 +420,7 @@ std::string instantiateStruct(const std::string& name, const std::vector<std::st
             ast::Parameter{f.name, rewriteTypeString(f.type, st, &subst), false, f.line, f.column});
     }
     st.pos = savedPos;
+    st.scopes = std::move(savedScopes);
     st.inProgress.erase(mangled);
     st.registered.insert(mangled);
 
@@ -438,6 +438,23 @@ std::string rewriteOne(const std::string& s, size_t& pos, MonoState& st, const S
     if (s.compare(pos, 2, "[]") == 0) {
         pos += 2;
         return "[]" + rewriteOne(s, pos, st, subst);
+    }
+    if (pos < s.size() && s[pos] == '[') {
+        size_t close = s.find(']', pos);
+        std::string size = s.substr(pos + 1, close - pos - 1);
+        pos = close + 1;
+        if (size.find_first_not_of("0123456789") != std::string::npos) {
+            const Constant* constant = findConstant(st, size);
+            if (!constant || constant->value.kind != ComptimeValue::Kind::I64 || constant->value.i <= 0) {
+                addError(st, "array size must be a positive integer constant, got '" + size + "'");
+                size = "1";
+            } else {
+                size = std::to_string(constant->value.i);
+            }
+        } else if (size.find_first_not_of('0') == std::string::npos) {
+            addError(st, "array size must be a positive integer constant, got '" + size + "'");
+        }
+        return "[" + size + "]" + rewriteOne(s, pos, st, subst);
     }
     if (s.compare(pos, 5, "func(") == 0) {
         pos += 5;
@@ -512,23 +529,11 @@ void rewriteStmt(ast::Statement& s, MonoState& st, const GenSubst& subst) {
                 if (!node.varType.empty()) node.varType = rewriteTypeString(node.varType, st, subst.types);
                 if (node.value) rewriteExpr(*node.value, st, subst);
                 shadow(st, node.name);
-            } else if constexpr (std::is_same_v<T, ast::ArrayDeclStmt>) {
-                node.elementType = rewriteTypeString(node.elementType, st, subst.types);
-                if (!node.sizeName.empty()) {
-                    const Constant* size = findConstant(st, node.sizeName);
-                    if (!size || size->value.kind != ComptimeValue::Kind::I64 || size->value.i <= 0) {
-                        addError(st, "size of array '" + node.name + "' must be a positive integer constant, got '" +
-                                         node.sizeName + "'");
-                    } else {
-                        node.size = static_cast<size_t>(size->value.i);
-                        node.sizeName.clear();
-                    }
-                }
-                shadow(st, node.name);
             } else if constexpr (std::is_same_v<T, ast::AssignmentStmt>) {
                 if (findConstant(st, node.name)) addError(st, "cannot assign to constant '" + node.name + "'");
                 rewriteExpr(node.value, st, subst);
             } else if constexpr (std::is_same_v<T, ast::ArrayAssignmentStmt>) {
+                rewriteExpr(node.object, st, subst);
                 rewriteExpr(node.index, st, subst);
                 rewriteExpr(node.value, st, subst);
             } else if constexpr (std::is_same_v<T, ast::PointerAssignmentStmt>) {
@@ -615,10 +620,14 @@ void rewriteExpr(ast::Expression& e, MonoState& st, const GenSubst& subst) {
                 if (node.receiver) rewriteExpr(*node.receiver, st, subst);
                 for (auto& a : node.args) rewriteExpr(a, st, subst);
             } else if constexpr (std::is_same_v<T, ast::ArrayAccessExpr>) {
+                rewriteExpr(*node.object, st, subst);
                 rewriteExpr(*node.index, st, subst);
+            } else if constexpr (std::is_same_v<T, ast::ArrayLiteralExpr>) {
+                for (auto& element : node.elements) rewriteExpr(element, st, subst);
             } else if constexpr (std::is_same_v<T, ast::ArgModeExpr>) {
                 rewriteExpr(*node.operand, st, subst);
             } else if constexpr (std::is_same_v<T, ast::SliceExpr>) {
+                rewriteExpr(*node.object, st, subst);
                 if (node.low) rewriteExpr(*node.low, st, subst);
                 if (node.high) rewriteExpr(*node.high, st, subst);
             } else if constexpr (std::is_same_v<T, ast::StringIndexExpr>) {
@@ -808,11 +817,13 @@ std::vector<TypeError> Monomorphizer::run() {
     program.structs = std::move(concrete);
 
     for (auto& s : program.structs) {
+        st.scopes = {s.module.empty() ? st.globals : st.moduleConsts[s.module]};
         for (auto& f : s.fields) {
             st.pos = SourcePos{s.name, f.line, f.column};
             f.type = rewriteTypeString(f.type, st, nullptr);
         }
     }
+    st.scopes.clear();
 
     std::vector<ast::Function> concreteFns;
     for (auto& f : program.functions) {

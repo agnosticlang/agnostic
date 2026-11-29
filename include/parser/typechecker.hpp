@@ -128,7 +128,11 @@ private:
     int unsafeDepth_ = 0;
     void rejectSlice(const Type& type, const std::string& what);
     void checkParameterType(const Type& type, ast::ParamMode mode);
+    size_t copiedElements(const Type& type) const;
+    void checkCopySize(const Type& type);
     Type checkIndex(ast::Expression& expr);
+    void checkElementAssignment(ast::Statement& stmt);
+    Type checkArrayLiteral(ast::ArrayLiteralExpr& literal);
     Type checkSlice(ast::Expression& expr);
     ast::Expression elementPointer(const std::string& name, const Type& slice,
                                    std::unique_ptr<ast::Expression> index) const;

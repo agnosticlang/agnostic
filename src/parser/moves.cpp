@@ -50,6 +50,7 @@ void TypeChecker::captureByValue(ast::FunctionLiteralExpr& lit) {
 }
 
 void TypeChecker::consume(ast::Expression& expr, const Type& type) {
+    checkCopySize(type);
     if (auto* temp = std::get_if<ast::TempExpr>(&expr.node)) {
         ast::Expression owned = std::move(*temp->operand);
         expr = std::move(owned);
@@ -86,7 +87,7 @@ void TypeChecker::consume(ast::Expression& expr, const Type& type) {
         if (!isElement) addError("cannot move a value out through a raw pointer (use clone or replace)");
     }
     if (isElement || std::get_if<ast::FieldAccessExpr>(&expr.node) || std::get_if<ast::UnboxExpr>(&expr.node)) {
-        addError("cannot move a " + std::string(isElement ? "element" : "field") +
+        addError("cannot move " + std::string(isElement ? "an element" : "a field") +
                  " out of its owner (use clone or replace)");
     }
 }

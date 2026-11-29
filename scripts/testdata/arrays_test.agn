@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+const SIZE = 3
+
+struct Row {
+    cells [SIZE]int
+    names [2]string
+}
+
+struct Pair<A> {
+    items [2]A
+}
+
+func make() -> [3]int {
+    return [4, 5, 6]
+}
+
+func total(values []int) -> int {
+    var sum int = 0
+    var i int = 0
+    for i < values.len {
+        sum += values[i]
+        i += 1
+    }
+    return sum
+}
+
+func first(values [3]int) -> int {
+    return values[0]
+}
+
+func bump(values mut [3]int) {
+    values[0] += 100
+}
+
+func eat(names own [2]string) -> string {
+    return names[0] ++ names[1]
+}
+
+func (r mut Row) set(at int, value int) {
+    r.cells[at] = value
+}
+
+func main() {
+    var a = [1, 2, 3]
+    var b [SIZE]u8 = [250, 1, 'a']
+    var grid [2][3]int = [
+        [1, 2, 3],
+        [4, 5, 6],
+    ]
+    var copy = a
+    copy[0] = 99
+    stdio.Println(a[0] * 1000 + copy[0])
+    stdio.Println(b[0] as int + b[2] as int)
+    grid[1][2] += 10
+    stdio.Println(grid[1][2] + total(grid[0][:]))
+
+    var row Row
+    row.set(1, 7)
+    row.cells[2] = 8
+    row.names[0] = "a" ++ "b"
+    row.names = ["c" ++ "d", row.names[0] ++ "!"]
+    stdio.Println(total(row.cells[:]))
+    stdio.PrintlnStr(row.names[0] ++ row.names[1])
+    stdio.PrintlnStr("$(row.names[1][0]) $(row.cells[1])")
+
+    var rows [2]Row
+    rows[1].cells[0] = 5
+    rows[1].names[1] = "zz"
+    var k int = 1
+    stdio.Println(rows[k].cells[0])
+    stdio.PrintlnStr(rows[k].names[k])
+
+    stdio.Println(make()[2] + first(make()) + first([7, 8, 9]))
+    bump(mut a)
+    stdio.Println(a[0])
+    var words [2]string = ["x" ++ "1", "y"]
+    stdio.PrintlnStr(eat(own words))
+    stdio.PrintlnStr(eat(["p", "q" ++ "r"]))
+
+    var pair Pair<string>
+    pair.items[1] = "g" ++ "h"
+    stdio.PrintlnStr(pair.items[1])
+    var floats = [1, 2.5]
+    stdio.PrintlnFloat(floats[0] + floats[1])
+
+    var n int = 0
+    var churn int = 0
+    for n < 200000 {
+        var tmp [2]string = ["k" ++ "l", "m" ++ "n"]
+        tmp[0] = tmp[1] ++ "o"
+        row.names = ["r" ++ "s", "t" ++ "u"]
+        row.names[1] = row.names[0] ++ "v"
+        var other = ["w" ++ "x"]
+        churn += total(make()[:])
+        n += 1
+    }
+    stdio.Println(churn)
+}

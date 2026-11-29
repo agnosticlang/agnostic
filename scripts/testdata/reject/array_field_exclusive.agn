@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+struct R {
+    cells [3]int
+}
+
+func two(a mut [3]int, b []int) {
+}
+
+func main() {
+    var r R
+    two(mut r.cells, r.cells[:])
+}

@@ -69,7 +69,7 @@ private:
     ast::Expression parseCast();
     ast::Expression parseUnary();
     ast::Expression parsePrimary();
-    ast::Expression parseIndexOrSlice(const std::string& name);
+    ast::Expression parseIndexOrSlice(ast::Expression object);
     ast::Expression parseTemplateString(const std::string& s);
     std::pair<std::string, std::optional<ast::FormatSpec>> parseFormatSpec(const std::string& exprStr);
 

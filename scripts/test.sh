@@ -335,6 +335,13 @@ for backend in llvm gcc; do
     expect_limited_run chars "scripts/testdata/chars_test.agn" "$chars_output" "$backend"
 done
 expect_windows_run chars "scripts/testdata/chars_test.agn" "$chars_output"
+
+arrays_output="$(printf '1099\n347\n22\n15\ncdab!\n97 7\n5\nzz\n17\n101\nx1y\npqr\ngh\n3.500000\n3000000')"
+for backend in llvm gcc; do
+    expect_limited_run arrays "scripts/testdata/arrays_test.agn" "$arrays_output" "$backend" 8192
+    expect_limited_run array_large "scripts/testdata/array_large_test.agn" "6" "$backend"
+done
+expect_windows_run arrays "scripts/testdata/arrays_test.agn" "$arrays_output"
 expect_fatal array_oob "scripts/testdata/array_oob_test.agn" "fatal error: index out of range" 2
 expect_fatal div_zero "scripts/testdata/div_zero_test.agn" "fatal error: division by zero" 2
 expect_fatal div_overflow "scripts/testdata/div_overflow_test.agn" "fatal error: integer overflow in division" 2
@@ -394,7 +401,7 @@ expect_reject unknown_var_type "scripts/testdata/reject/unknown_var_type.agn" "u
 expect_reject unknown_param_type "scripts/testdata/reject/unknown_param_type.agn" "unknown type 'strng' for parameter 'a' (did you mean 'string'?)"
 expect_reject unknown_return_type "scripts/testdata/reject/unknown_return_type.agn" "unknown type 'boool' for the return value"
 expect_reject unknown_field_type "scripts/testdata/reject/unknown_field_type.agn" "unknown type 'i46' for field 'x' of struct 'Point'"
-expect_reject unknown_array_type "scripts/testdata/reject/unknown_array_type.agn" "unknown type 'u9' for the elements of array 'arr'"
+expect_reject unknown_array_type "scripts/testdata/reject/unknown_array_type.agn" "unknown type 'u9' for variable 'arr'"
 expect_reject unknown_pointee_type "scripts/testdata/reject/unknown_pointee_type.agn" "unknown type 'flot' for variable 'p'"
 expect_reject narrow_int "scripts/testdata/reject/narrow_int.agn" "declared as i8, initialized with i64 (convert explicitly with 'as i8')"
 expect_reject float_to_int "scripts/testdata/reject/float_to_int.agn" "declared as i64, initialized with f64 (convert explicitly with 'as i64')"
@@ -418,7 +425,7 @@ expect_reject recursive_struct "scripts/testdata/reject/recursive_struct.agn" "s
 expect_reject duplicate_struct "scripts/testdata/reject/duplicate_struct.agn" "struct 'P' declared more than once"
 expect_reject const_assign "scripts/testdata/reject/const_assign.agn" "cannot assign to constant 'N'"
 expect_reject const_overflow "scripts/testdata/reject/const_overflow.agn" "constant 'N': 300 does not fit in u8"
-expect_reject array_size_not_const "scripts/testdata/reject/array_size_not_const.agn" "size of array 'buf' must be a positive integer constant, got 'n'"
+expect_reject array_size_not_const "scripts/testdata/reject/array_size_not_const.agn" "array size must be a positive integer constant, got 'n'"
 expect_reject match_not_exhaustive "scripts/testdata/reject/match_not_exhaustive.agn" "match is not exhaustive, missing Color.Green"
 expect_reject match_duplicate "scripts/testdata/reject/match_duplicate.agn" "duplicate match pattern"
 expect_reject enum_to_int "scripts/testdata/reject/enum_to_int.agn" "declared as i64, initialized with Color (convert explicitly with 'as i64')"
@@ -505,8 +512,8 @@ expect_reject unused_expression "scripts/testdata/reject/unused_expression.agn" 
 expect_reject concat_number "scripts/testdata/reject/concat_number.agn" "'++' joins strings, got i64"
 expect_reject assign_call "scripts/testdata/reject/assign_call.agn" "this expression cannot be assigned to"
 expect_reject compound_call_index "scripts/testdata/reject/compound_call_index.agn" "the left side of a compound assignment"
-expect_reject array_literal "scripts/testdata/reject/array_literal.agn" "array literals are not supported"
-expect_reject array_param "scripts/testdata/reject/array_param.agn" "a fixed array type '[N]T' is only allowed in a variable declaration"
+expect_reject array_literal "scripts/testdata/reject/array_literal.agn" "declared as [2]i64, initialized with [3]i64"
+expect_reject array_param "scripts/testdata/reject/array_param.agn" "expected [3]i64, got [2]i64"
 expect_reject c_style_for "scripts/testdata/reject/c_style_for.agn" "'for' takes only a condition"
 expect_reject template_unclosed "scripts/testdata/reject/template_unclosed.agn" "'\$(' in this string is never closed"
 expect_reject template_expression "scripts/testdata/reject/template_expression.agn" "in '\$(1 + )': expected an expression"
@@ -518,4 +525,12 @@ expect_fatal stack_overflow "scripts/testdata/stack_overflow_test.agn" "fatal er
 expect_fatal memory_fault "scripts/testdata/memory_fault_test.agn" "fatal error: invalid memory access" 2
 expect_reject string_write "scripts/testdata/reject/string_write.agn" "strings cannot be modified"
 expect_reject spaced_compound "scripts/testdata/reject/spaced_compound.agn" "expected an expression"
+expect_reject array_moved_twice "scripts/testdata/reject/array_moved_twice.agn" "use of moved value 's'"
+expect_reject array_mixed "scripts/testdata/reject/array_mixed.agn" "array literal mixes string and i64"
+expect_reject array_empty "scripts/testdata/reject/array_empty.agn" "an array literal needs at least one element"
+expect_reject array_move_element "scripts/testdata/reject/array_move_element.agn" "cannot move an element out of its owner"
+expect_reject array_temporary "scripts/testdata/reject/array_temporary.agn" "cannot assign to an element of a temporary value"
+expect_reject array_too_large "scripts/testdata/reject/array_too_large.agn" "is too large to copy"
+expect_reject array_field_exclusive "scripts/testdata/reject/array_field_exclusive.agn" "conflicting access"
+expect_reject array_zero_size "scripts/testdata/reject/array_zero_size.agn" "array size must be a positive integer constant"
 exit $fail

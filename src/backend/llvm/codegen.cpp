@@ -1093,10 +1093,12 @@ struct Codegen::Impl {
             }
         }
         if (auto* access = std::get_if<ast::ArrayAccessExpr>(&expr.node)) {
-            auto& lv = locals.at(access->name);
-            auto* index = checkedIndex(genExpr(*access->index), lv.type.arraySize);
-            auto* element = builder.CreateGEP(llvmType(lv.type), lv.addr, {llvm::ConstantInt::get(i64Ty, 0), index});
-            return pointerTo(element, *lv.type.elementType);
+            auto array = genAddress(*access->object);
+            Type arrayType = *array.type.pointee;
+            auto* index = checkedIndex(genExpr(*access->index), arrayType.arraySize);
+            auto* element = builder.CreateGEP(llvmType(arrayType), array.value,
+                                              {llvm::ConstantInt::get(i64Ty, 0), index});
+            return pointerTo(element, *arrayType.elementType);
         }
         if (auto* deref = std::get_if<ast::DerefExpr>(&expr.node)) return genExpr(*deref->operand);
         if (auto* unbox = std::get_if<ast::UnboxExpr>(&expr.node)) return boxedAddress(*unbox);
@@ -1107,6 +1109,20 @@ struct Codegen::Impl {
             return spill(value);
         }
         return spill(genExpr(expr));
+    }
+
+    TypedValue genArrayLiteral(ast::ArrayLiteralExpr& expr) {
+        Type array{TypeKind::Array};
+        array.elementType = std::make_shared<Type>(checker.resolveTypeString(expr.elementType));
+        array.arraySize = expr.elements.size();
+        auto* slot = entryAlloca(llvmType(array), "arraylit");
+        for (size_t i = 0; i < expr.elements.size(); i++) {
+            auto* value = coerceValue(genExpr(expr.elements[i]), *array.elementType);
+            auto* element = builder.CreateGEP(llvmType(array), slot,
+                                              {llvm::ConstantInt::get(i64Ty, 0), llvm::ConstantInt::get(i64Ty, i)});
+            builder.CreateStore(value, element);
+        }
+        return TypedValue{builder.CreateLoad(llvmType(array), slot), array};
     }
 
     TypedValue spill(const TypedValue& value) {
@@ -1310,15 +1326,12 @@ struct Codegen::Impl {
         if (auto* n = std::get_if<ast::MethodCallExpr>(&expr.node)) {
             return genMethodCall(*n);
         }
-        if (auto* n = std::get_if<ast::ArrayAccessExpr>(&expr.node)) {
-            auto& lv = locals.at(n->name);
-            auto idx = genExpr(*n->index);
-            auto* arrTy = llvmType(lv.type);
-            auto* elemPtr = builder.CreateGEP(arrTy, lv.addr,
-                                              {llvm::ConstantInt::get(i64Ty, 0), checkedIndex(idx, lv.type.arraySize)});
-            auto* loaded = builder.CreateLoad(llvmType(*lv.type.elementType), elemPtr);
-            return TypedValue{loaded, *lv.type.elementType};
+        if (std::get_if<ast::ArrayAccessExpr>(&expr.node)) {
+            auto element = genAddress(expr);
+            Type type = *element.type.pointee;
+            return TypedValue{builder.CreateLoad(llvmType(type), element.value), type};
         }
+        if (auto* n = std::get_if<ast::ArrayLiteralExpr>(&expr.node)) return genArrayLiteral(*n);
         if (auto* n = std::get_if<ast::StringIndexExpr>(&expr.node)) {
             auto str = genExpr(*n->str);
             auto idx = genExpr(*n->index);
@@ -1514,17 +1527,6 @@ struct Codegen::Impl {
             }
             return;
         }
-        if (auto* n = std::get_if<ast::ArrayDeclStmt>(&stmt.node)) {
-            Type elem = checker.resolveTypeString(n->elementType);
-            Type arr{TypeKind::Array};
-            arr.elementType = std::make_shared<Type>(elem);
-            arr.arraySize = n->size;
-            auto* slot = entryAlloca(llvmType(arr), n->name);
-            defaultValue(slot, arr);
-            locals[n->name] = LocalVar{slot, arr};
-            ownSlot(slot, arr);
-            return;
-        }
         if (auto* n = std::get_if<ast::AssignmentStmt>(&stmt.node)) {
             auto& lv = locals.at(n->name);
             auto val = genExpr(n->value);
@@ -1533,21 +1535,9 @@ struct Codegen::Impl {
             builder.CreateStore(toStore, lv.addr);
             return;
         }
-        if (auto* n = std::get_if<ast::ArrayAssignmentStmt>(&stmt.node)) {
-            auto& lv = locals.at(n->name);
-            auto idx = genExpr(n->index);
-            auto val = genExpr(n->value);
-            auto* arrTy = llvmType(lv.type);
-            auto* elemPtr = builder.CreateGEP(arrTy, lv.addr,
-                                              {llvm::ConstantInt::get(i64Ty, 0), checkedIndex(idx, lv.type.arraySize)});
-            auto* toStore = coerceValue(val, *lv.type.elementType);
-            emitDrop(elemPtr, *lv.type.elementType);
-            builder.CreateStore(toStore, elemPtr);
-            return;
-        }
         if (auto* n = std::get_if<ast::PointerAssignmentStmt>(&stmt.node)) {
-            auto target = genExpr(n->target);
             auto val = genExpr(n->value);
+            auto target = genExpr(n->target);
             Type pointee = target.type.pointee ? *target.type.pointee : Type{TypeKind::I64};
             auto* toStore = coerceValue(val, pointee);
             emitDrop(target.value, pointee);

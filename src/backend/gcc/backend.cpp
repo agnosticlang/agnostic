@@ -1230,11 +1230,14 @@ struct GccBackend::Impl {
             }
         }
         if (auto* access = std::get_if<ast::ArrayAccessExpr>(&expr.node)) {
-            auto& lv = locals.at(access->name);
-            auto* index = checkedIndex(genExpr(*access->index), lv.type.arraySize);
-            auto* element = gcc_jit_context_new_array_access(ctxt, loc, gcc_jit_lvalue_as_rvalue(accessLocal(lv)),
-                                                             index);
-            return pointerTo(gcc_jit_lvalue_get_address(element, loc), *lv.type.elementType);
+            auto array = genAddress(*access->object);
+            Type arrayType = *array.type.pointee;
+            auto* typed = bitcast(array.value, gcc_jit_type_get_pointer(gccType(arrayType)));
+            auto* base = materialize(typed, gcc_jit_type_get_pointer(gccType(arrayType)));
+            auto* index = checkedIndex(genExpr(*access->index), arrayType.arraySize);
+            auto* element = gcc_jit_context_new_array_access(
+                ctxt, loc, gcc_jit_lvalue_as_rvalue(gcc_jit_rvalue_dereference(base, loc)), index);
+            return pointerTo(bitcast(gcc_jit_lvalue_get_address(element, loc), ptrTy), *arrayType.elementType);
         }
         if (auto* deref = std::get_if<ast::DerefExpr>(&expr.node)) return genExpr(*deref->operand);
         if (auto* unbox = std::get_if<ast::UnboxExpr>(&expr.node)) return boxedAddress(*unbox);
@@ -1245,6 +1248,22 @@ struct GccBackend::Impl {
             return spill(value);
         }
         return spill(genExpr(expr));
+    }
+
+    TypedValue genArrayLiteral(ast::ArrayLiteralExpr& expr) {
+        Type array{TypeKind::Array};
+        array.elementType = std::make_shared<Type>(checker.resolveTypeString(expr.elementType));
+        array.arraySize = expr.elements.size();
+        std::string name = "arraylit" + std::to_string(tempCounter++);
+        auto* slot = gcc_jit_function_new_local(curFn, loc, gccType(array), name.c_str());
+        for (size_t i = 0; i < expr.elements.size(); i++) {
+            auto converted = coerceValue(genExpr(expr.elements[i]), *array.elementType);
+            auto* value = materialize(converted, gccType(*array.elementType));
+            auto* element = gcc_jit_context_new_array_access(ctxt, loc, gcc_jit_lvalue_as_rvalue(slot),
+                                                             constI64(long(i)));
+            gcc_jit_block_add_assignment(curBlock, loc, element, value);
+        }
+        return TypedValue{gcc_jit_lvalue_as_rvalue(slot), array};
     }
 
     TypedValue spill(const TypedValue& value) {
@@ -1441,13 +1460,13 @@ struct GccBackend::Impl {
         if (auto* n = std::get_if<ast::MethodCallExpr>(&expr.node)) {
             return genMethodCall(*n);
         }
-        if (auto* n = std::get_if<ast::ArrayAccessExpr>(&expr.node)) {
-            auto& lv = locals.at(n->name);
-            auto idx = genExpr(*n->index);
-            auto* elemLv = gcc_jit_context_new_array_access(ctxt, loc, gcc_jit_lvalue_as_rvalue(accessLocal(lv)),
-                                                            checkedIndex(idx, lv.type.arraySize));
-            return TypedValue{gcc_jit_lvalue_as_rvalue(elemLv), *lv.type.elementType};
+        if (std::get_if<ast::ArrayAccessExpr>(&expr.node)) {
+            auto element = genAddress(expr);
+            Type type = *element.type.pointee;
+            auto* typed = bitcast(element.value, gcc_jit_type_get_pointer(gccType(type)));
+            return TypedValue{gcc_jit_lvalue_as_rvalue(gcc_jit_rvalue_dereference(typed, loc)), type};
         }
+        if (auto* n = std::get_if<ast::ArrayLiteralExpr>(&expr.node)) return genArrayLiteral(*n);
         if (auto* n = std::get_if<ast::StringIndexExpr>(&expr.node)) {
             auto str = genExpr(*n->str);
             auto idx = genExpr(*n->index);
@@ -1677,18 +1696,6 @@ struct GccBackend::Impl {
             }
             return;
         }
-        if (auto* n = std::get_if<ast::ArrayDeclStmt>(&stmt.node)) {
-            Type elem = checker.resolveTypeString(n->elementType);
-            Type arr{TypeKind::Array};
-            arr.elementType = std::make_shared<Type>(elem);
-            arr.arraySize = n->size;
-            auto* slot = gcc_jit_function_new_local(curFn, loc, gccType(arr), n->name.c_str());
-            LocalVar local{slot, nullptr, arr};
-            defaultValue(slotAddress(local), arr);
-            locals[n->name] = local;
-            ownSlot(local, arr);
-            return;
-        }
         if (auto* n = std::get_if<ast::AssignmentStmt>(&stmt.node)) {
             auto& lv = locals.at(n->name);
             auto val = genExpr(n->value);
@@ -1697,23 +1704,13 @@ struct GccBackend::Impl {
             gcc_jit_block_add_assignment(curBlock, loc, accessLocal(lv), toStore);
             return;
         }
-        if (auto* n = std::get_if<ast::ArrayAssignmentStmt>(&stmt.node)) {
-            auto& lv = locals.at(n->name);
-            auto idx = genExpr(n->index);
-            auto val = genExpr(n->value);
-            auto* elemLv = gcc_jit_context_new_array_access(ctxt, loc, gcc_jit_lvalue_as_rvalue(accessLocal(lv)),
-                                                            checkedIndex(idx, lv.type.arraySize));
-            auto* toStore = materialize(coerceValue(val, *lv.type.elementType), gccType(*lv.type.elementType));
-            emitDrop(gcc_jit_lvalue_get_address(elemLv, loc), *lv.type.elementType);
-            gcc_jit_block_add_assignment(curBlock, loc, elemLv, toStore);
-            return;
-        }
         if (auto* n = std::get_if<ast::PointerAssignmentStmt>(&stmt.node)) {
-            auto target = genExpr(n->target);
             auto val = genExpr(n->value);
+            auto* computed = materialize(val.value, gcc_jit_rvalue_get_type(val.value));
+            auto target = genExpr(n->target);
             Type pointee = target.type.pointee ? *target.type.pointee : Type{TypeKind::I64};
             auto* typed = bitcast(target.value, gcc_jit_type_get_pointer(gccType(pointee)));
-            auto* toStore = materialize(coerceValue(val, pointee), gccType(pointee));
+            auto* toStore = materialize(coerceValue(TypedValue{computed, val.type}, pointee), gccType(pointee));
             emitDrop(typed, pointee);
             gcc_jit_block_add_assignment(curBlock, loc, gcc_jit_rvalue_dereference(typed, loc), toStore);
             return;

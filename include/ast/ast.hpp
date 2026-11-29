@@ -88,8 +88,13 @@ struct MethodCallExpr {
 };
 
 struct ArrayAccessExpr {
-    std::string name;
+    std::unique_ptr<Expression> object;
     std::unique_ptr<Expression> index;
+};
+
+struct ArrayLiteralExpr {
+    std::vector<Expression> elements;
+    mutable std::string elementType;
 };
 
 struct StringIndexExpr {
@@ -159,7 +164,7 @@ struct SwapExpr {
 };
 
 struct SliceExpr {
-    std::string name;
+    std::unique_ptr<Expression> object;
     std::unique_ptr<Expression> low;
     std::unique_ptr<Expression> high;
 };
@@ -187,20 +192,13 @@ struct Expression {
         NumberExpr, FloatExpr, BoolExpr, StringExpr, TemplateStringExpr, IdentifierExpr,
         BinaryExpr, UnaryExpr, CallExpr, MethodCallExpr, ArrayAccessExpr,
         StringIndexExpr, AddressOfExpr, DerefExpr, FieldAccessExpr,
-        FunctionLiteralExpr, StructLiteralExpr, CastExpr, SliceExpr, MakeSliceExpr, ElementPtrExpr, ArgModeExpr, ReplaceExpr, SwapExpr, TempExpr, MoveExpr, BoxExpr, UnboxExpr> node;
+        FunctionLiteralExpr, StructLiteralExpr, CastExpr, SliceExpr, MakeSliceExpr, ElementPtrExpr, ArgModeExpr, ReplaceExpr, SwapExpr, TempExpr, MoveExpr, BoxExpr, UnboxExpr, ArrayLiteralExpr> node;
 };
 
 struct VarDeclStmt {
     std::string name;
     std::string varType;
     std::optional<Expression> value;
-};
-
-struct ArrayDeclStmt {
-    std::string name;
-    std::string elementType;
-    size_t size;
-    std::string sizeName;
 };
 
 struct ConstDecl {
@@ -215,7 +213,7 @@ struct ConstDecl {
 struct AssignmentStmt { std::string name; Expression value; };
 
 struct ArrayAssignmentStmt {
-    std::string name;
+    Expression object;
     Expression index;
     Expression value;
 };
@@ -264,7 +262,7 @@ struct MatchStmt {
 
 struct Statement {
     std::variant<
-        VarDeclStmt, ArrayDeclStmt, AssignmentStmt, ArrayAssignmentStmt,
+        VarDeclStmt, AssignmentStmt, ArrayAssignmentStmt,
         PointerAssignmentStmt, FieldAssignmentStmt, IfStmt, ForStmt,
         ReturnStmt, ExpressionStmt, ComptimeStmt,
         BreakStmt, ContinueStmt, ConstDecl, MatchStmt, UnsafeStmt> node;
