@@ -348,6 +348,13 @@ expect_windows_run long_strings "scripts/testdata/long_strings_test.agn" \
 expect_windows_run numeric_conversions "scripts/testdata/numeric_conversions_test.agn" \
     "$(printf '%s\n' -100 200 200 -73 -200 203.000000 100.000000 4 8 4 127 true)"
 
+expect_windows_run branch_returns "scripts/testdata/branch_returns_test.agn" "a"
+expect_windows_run module_structs "scripts/testdata/modules/module_structs_test.agn" "5"
+expect_windows_run constants "scripts/testdata/modules/constants_test.agn" "$(printf '7\n42\n200\nagn\n7\n2\n10')"
+expect_windows_run enum_match "scripts/testdata/modules/enum_match_test.agn" "$(printf '4\n3\n2\n0\nzero\nsmall\nlimit\nother\n3\ntrue')"
+expect_windows_run comptime_infer "scripts/testdata/comptime_infer_test.agn" "$(printf '7\n8\n200\n5\n10\n11\n0\n12\ntext\n1\n15\n25\n13\n14\n125')"
+expect_windows_run slices "scripts/testdata/slices_test.agn" "$(printf '60\n14\n3\n36\n100\n25\n0\n0\n110\n100\n12\n1\n200\n55\n58\nvalue 55 0055')"
+
 expect_reject bool_to_int "scripts/testdata/reject/bool_to_int.agn" "declared as i64, initialized with bool"
 expect_reject int_to_bool "scripts/testdata/reject/int_to_bool.agn" "declared as bool, initialized with i64"
 expect_reject ptr_to_int "scripts/testdata/reject/ptr_to_int.agn" "declared as i64, initialized with *i64"
