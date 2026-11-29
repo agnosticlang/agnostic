@@ -45,6 +45,13 @@ struct FunctionSignature {
     std::optional<std::pair<std::string, Type>> receiver;
     std::vector<std::pair<std::string, Type>> params;
     Type returnType;
+    std::vector<ast::ParamMode> modes;
+    ast::ParamMode receiverMode = ast::ParamMode::Read;
+
+    ast::ParamMode mode(size_t i) const { return i < modes.size() ? modes[i] : ast::ParamMode::Read; }
+    bool passedByReference(size_t i) const {
+        return mode(i) == ast::ParamMode::Mut && !params[i].second.isSlice();
+    }
 };
 
 class TypeChecker {
@@ -68,6 +75,7 @@ private:
         std::unordered_map<std::string, Type> vars;
         bool isClosure = false;
         std::vector<std::string>* captureSet = nullptr;
+        std::unordered_set<std::string> readOnly;
     };
 
     Type resolveType(const std::string& text, std::vector<std::string>& unresolved);
@@ -95,6 +103,11 @@ private:
 
     std::optional<Type> lookupVar(const std::string& name);
     void declareVar(const std::string& name, const Type& type);
+    void declareParam(const std::string& name, const Type& type, ast::ParamMode mode);
+    bool isReadOnly(const std::string& name) const;
+    void requireMutable(const std::string& name, const std::string& action);
+    void checkArgumentMode(ast::Expression& arg, ast::ParamMode mode, const Type& type, const Type& paramType,
+                           const std::string& what);
 
     Type sliceType(const Type& element);
     Type checkIndex(ast::Expression& expr);

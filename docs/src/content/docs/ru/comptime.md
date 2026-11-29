@@ -156,7 +156,7 @@ var b Box<int> = wrap(int, 5)
 Метод может принимать `comptime`-параметры. Правила те же, включая вывод типов:
 
 ```agn
-func (c Counter) add(comptime N int, x int) int {
+func (c mut Counter) add(comptime N int, x int) int {
     c.total = c.total + x * N
     return c.total
 }

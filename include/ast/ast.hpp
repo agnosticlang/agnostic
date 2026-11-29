@@ -30,12 +30,15 @@ struct FormatSpec {
     char padding = ' ';
 };
 
+enum class ParamMode { Read, Mut, Own };
+
 struct Parameter {
     std::string name;
     std::string type;
     bool isComptime = false;
     size_t line = 0;
     size_t column = 0;
+    ParamMode mode = ParamMode::Read;
 };
 
 struct Expression;
@@ -117,6 +120,11 @@ struct StructLiteralExpr {
     std::vector<std::pair<std::string, Expression>> fields;
 };
 
+struct ArgModeExpr {
+    ParamMode mode;
+    std::unique_ptr<Expression> operand;
+};
+
 struct SliceExpr {
     std::string name;
     std::unique_ptr<Expression> low;
@@ -144,7 +152,7 @@ struct Expression {
         NumberExpr, FloatExpr, BoolExpr, StringExpr, TemplateStringExpr, IdentifierExpr,
         BinaryExpr, UnaryExpr, CallExpr, MethodCallExpr, ArrayAccessExpr,
         StringIndexExpr, AddressOfExpr, DerefExpr, FieldAccessExpr,
-        FunctionLiteralExpr, StructLiteralExpr, CastExpr, SliceExpr, MakeSliceExpr, ElementPtrExpr> node;
+        FunctionLiteralExpr, StructLiteralExpr, CastExpr, SliceExpr, MakeSliceExpr, ElementPtrExpr, ArgModeExpr> node;
 };
 
 struct VarDeclStmt {

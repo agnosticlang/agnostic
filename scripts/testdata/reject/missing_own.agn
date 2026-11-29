@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+func keep(s own string) {}
+
+func f() {
+    var n string = "a"
+    keep(n)
+}
+
+func main() {}

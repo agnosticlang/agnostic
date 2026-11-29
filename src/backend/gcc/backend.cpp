@@ -399,6 +399,11 @@ struct GccBackend::Impl {
         return cast;
     }
 
+    void addParam(std::vector<gcc_jit_param*>& params, const FunctionSignature& sig, size_t i) {
+        auto* type = sig.passedByReference(i) ? ptrTy : gccType(sig.params[i].second);
+        params.push_back(gcc_jit_context_new_param(ctxt, loc, type, "p"));
+    }
+
     gcc_jit_type* fnReturnType(const FunctionSignature& sig) { return gccType(sig.returnType); }
 
     void declareFunctions(ast::Program& program) {
@@ -413,7 +418,7 @@ struct GccBackend::Impl {
             }
             std::vector<gcc_jit_param*> params;
             params.push_back(gcc_jit_context_new_param(ctxt, loc, ptrTy, "env"));
-            for (auto& p : sig.params) params.push_back(gcc_jit_context_new_param(ctxt, loc, gccType(p.second), "p"));
+            for (size_t i = 0; i < sig.params.size(); i++) addParam(params, sig, i);
             auto* fn = gcc_jit_context_new_function(ctxt, loc, GCC_JIT_FUNCTION_INTERNAL, fnReturnType(sig),
                                                       mangleName(key).c_str(), int(params.size()), params.data(), 0);
             functionTable[key] = fn;
@@ -427,7 +432,7 @@ struct GccBackend::Impl {
                 auto& sig = checker.functions().at(key);
                 std::vector<gcc_jit_param*> params;
                 params.push_back(gcc_jit_context_new_param(ctxt, loc, ptrTy, "env"));
-                for (auto& p : sig.params) params.push_back(gcc_jit_context_new_param(ctxt, loc, gccType(p.second), "p"));
+                for (size_t i = 0; i < sig.params.size(); i++) addParam(params, sig, i);
                 auto* fn = gcc_jit_context_new_function(ctxt, loc, GCC_JIT_FUNCTION_INTERNAL, fnReturnType(sig),
                                                           mangleName(key).c_str(), int(params.size()), params.data(), 0);
                 functionTable[key] = fn;
@@ -500,9 +505,23 @@ struct GccBackend::Impl {
             curEnv = gcc_jit_param_as_rvalue(envParam);
         }
 
-        for (auto& p : f.params) {
+        if (f.receiver && f.receiver->mode == ast::ParamMode::Own) {
+            auto& receiver = locals.at(f.receiver->name);
+            LocalVar copy = allocSlot(f.receiver->name, receiver.type);
+            gcc_jit_block_add_assignment(curBlock, loc, accessLocal(copy),
+                                          gcc_jit_lvalue_as_rvalue(accessLocal(receiver)));
+            receiver = copy;
+        }
+
+        for (size_t i = 0; i < f.params.size(); i++) {
+            auto& p = f.params[i];
             auto* param = gcc_jit_function_get_param(fn, argIndex++);
             Type pType = checker.resolveTypeString(p.type);
+            if (sig.passedByReference(i)) {
+                auto* pointer = bitcast(gcc_jit_param_as_rvalue(param), gcc_jit_type_get_pointer(gccType(pType)));
+                locals[p.name] = LocalVar{nullptr, pointer, pType};
+                continue;
+            }
             LocalVar slot = allocSlot(p.name, pType);
             gcc_jit_block_add_assignment(curBlock, loc, accessLocal(slot), gcc_jit_param_as_rvalue(param));
             locals[p.name] = slot;
@@ -940,6 +959,44 @@ struct GccBackend::Impl {
         return TypedValue{buf, Type{TypeKind::String}};
     }
 
+    TypedValue pointerTo(gcc_jit_rvalue* address, const Type& type) {
+        Type pointer{TypeKind::Ptr};
+        pointer.pointee = std::make_shared<Type>(type);
+        return TypedValue{address, pointer};
+    }
+
+    TypedValue genAddress(ast::Expression& expr) {
+        if (auto* id = std::get_if<ast::IdentifierExpr>(&expr.node)) {
+            auto local = locals.find(id->name);
+            if (local != locals.end()) {
+                auto* address = gcc_jit_lvalue_get_address(accessLocal(local->second), loc);
+                return pointerTo(address, local->second.type);
+            }
+        }
+        if (auto* access = std::get_if<ast::FieldAccessExpr>(&expr.node)) {
+            auto object = genAddress(*access->object);
+            Type objectType = *object.type.pointee;
+            auto& fields = checker.structs().at(objectType.structName);
+            for (size_t i = 0; i < fields.size(); i++) {
+                if (fields[i].first != access->field) continue;
+                auto* structGcc = structTypes.at(objectType.structName);
+                auto* typed = bitcast(object.value, gcc_jit_type_get_pointer(gccType(objectType)));
+                auto* field = gcc_jit_rvalue_dereference_field(typed, loc, gcc_jit_struct_get_field(structGcc, i));
+                return pointerTo(gcc_jit_lvalue_get_address(field, loc), fields[i].second);
+            }
+        }
+        if (auto* access = std::get_if<ast::ArrayAccessExpr>(&expr.node)) {
+            auto& lv = locals.at(access->name);
+            auto* index = toI64(genExpr(*access->index));
+            auto* element = gcc_jit_context_new_array_access(ctxt, loc, gcc_jit_lvalue_as_rvalue(accessLocal(lv)),
+                                                             index);
+            return pointerTo(gcc_jit_lvalue_get_address(element, loc), *lv.type.elementType);
+        }
+        if (auto* deref = std::get_if<ast::DerefExpr>(&expr.node)) return genExpr(*deref->operand);
+        auto value = genExpr(expr);
+        return pointerTo(value.value, value.type);
+    }
+
     TypedValue genElementPtr(ast::ElementPtrExpr& expr) {
         Type element = checker.resolveTypeString(expr.elementType);
         auto* data = materialize(bitcast(genExpr(*expr.data).value, gcc_jit_type_get_pointer(gccType(element))),
@@ -1094,16 +1151,8 @@ struct GccBackend::Impl {
             return TypedValue{gcc_jit_lvalue_as_rvalue(elemLv), Type{TypeKind::U8}};
         }
         if (auto* n = std::get_if<ast::AddressOfExpr>(&expr.node)) {
-            if (auto* id = std::get_if<ast::IdentifierExpr>(&n->operand->node)) {
-                auto& lv = locals.at(id->name);
-                Type ptrType{TypeKind::Ptr};
-                ptrType.pointee = std::make_shared<Type>(lv.type);
-                return TypedValue{bitcast(gcc_jit_lvalue_get_address(accessLocal(lv), loc), ptrTy), ptrType};
-            }
-            auto v = genExpr(*n->operand);
-            Type ptrType{TypeKind::Ptr};
-            ptrType.pointee = std::make_shared<Type>(v.type);
-            return TypedValue{v.value, ptrType};
+            auto address = genAddress(*n->operand);
+            return TypedValue{bitcast(address.value, ptrTy), address.type};
         }
         if (auto* n = std::get_if<ast::DerefExpr>(&expr.node)) {
             auto v = genExpr(*n->operand);
@@ -1174,7 +1223,8 @@ struct GccBackend::Impl {
             args.push_back(gcc_jit_context_null(ctxt, ptrTy));
             for (size_t i = 0; i < argExprs.size(); i++) {
                 auto v = genExpr(argExprs[i]);
-                args.push_back(coerceValue(v, fit->second.params[i].second));
+                bool byReference = fit->second.passedByReference(i);
+                args.push_back(byReference ? v.value : coerceValue(v, fit->second.params[i].second));
             }
             auto* call = gcc_jit_context_new_call(ctxt, loc, fn, int(args.size()), args.data());
             if (fit->second.returnType.kind == TypeKind::Void) {
@@ -1267,7 +1317,7 @@ struct GccBackend::Impl {
 
         for (size_t i = 0; i < expr.args.size(); i++) {
             auto v = genExpr(expr.args[i]);
-            args.push_back(coerceValue(v, sig.params[i].second));
+            args.push_back(sig.passedByReference(i) ? v.value : coerceValue(v, sig.params[i].second));
         }
         auto* call = gcc_jit_context_new_call(ctxt, loc, fn, int(args.size()), args.data());
         if (sig.returnType.kind == TypeKind::Void) {

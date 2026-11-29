@@ -252,6 +252,8 @@ expect_freebsd_compile slices "scripts/testdata/slices_test.agn"
 expect_hurd_compile slices "scripts/testdata/slices_test.agn"
 expect_llvm_run block_scope "scripts/testdata/block_scope_test.agn" "$(printf '2\n1\ninner\ninner\n1')"
 expect_gcc_run block_scope "scripts/testdata/block_scope_test.agn" "$(printf '2\n1\ninner\ninner\n1')"
+expect_llvm_run param_modes "scripts/testdata/param_modes_test.agn" "$(printf '4\n11\n3\n6\n7\n9\n5\n1005\n5\nabc\n42\n77')"
+expect_gcc_run param_modes "scripts/testdata/param_modes_test.agn" "$(printf '4\n11\n3\n6\n7\n9\n5\n1005\n5\nabc\n42\n77')"
 
 expect_freebsd_compile closures "examples/closures.agn"
 expect_freebsd_compile structs "examples/structs.agn"
@@ -404,5 +406,11 @@ expect_reject infer_conflict "scripts/testdata/reject/infer_conflict.agn" "confl
 expect_reject infer_unbound "scripts/testdata/reject/infer_unbound.agn" "cannot infer type argument 'T' of 'get'"
 expect_reject slice_len_assign "scripts/testdata/reject/slice_len_assign.agn" "field assignment requires a struct type, got []i64"
 expect_reject out_of_scope "scripts/testdata/reject/out_of_scope.agn" "variable 'inner' not declared"
+expect_reject readonly_assign "scripts/testdata/reject/readonly_assign.agn" "cannot assign to 'x': it is a read-only parameter"
+expect_reject readonly_method "scripts/testdata/reject/readonly_method.agn" "cannot call a 'mut' method on 'c': it is a read-only parameter"
+expect_reject readonly_slice "scripts/testdata/reject/readonly_slice.agn" "cannot modify 's': it is a read-only parameter"
+expect_reject missing_mut "scripts/testdata/reject/missing_mut.agn" "argument 0 of 'bump' is modified by the call, write 'mut' before the argument"
+expect_reject missing_own "scripts/testdata/reject/missing_own.agn" "argument 0 of 'keep' takes ownership, write 'own' before the argument"
+expect_reject extra_mut "scripts/testdata/reject/extra_mut.agn" "argument 0 of 'show' is read-only, remove 'mut' or 'own'"
 
 exit $fail

@@ -55,7 +55,7 @@ func twice(comptime T type, x T) T {
     return identity(identity(T, x))
 }
 
-func (c Counter) add(comptime N int, x int) int {
+func (c mut Counter) add(comptime N int, x int) int {
     c.total = c.total + x * N
     return c.total
 }
@@ -64,7 +64,7 @@ func (c Counter) pick(comptime T type, x T) T {
     return identity(x)
 }
 
-func scaled(comptime K int, c Counter) int {
+func scaled(comptime K int, c own Counter) int {
     return c.add(K, 1)
 }
 

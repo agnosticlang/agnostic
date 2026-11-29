@@ -154,7 +154,7 @@ A type parameter is found in `T`, `*T`, `Box<T>`, and `func(T) T` parameter type
 A method can take `comptime` parameters. The same rules apply, including inference:
 
 ```agn
-func (c Counter) add(comptime N int, x int) int {
+func (c mut Counter) add(comptime N int, x int) int {
     c.total = c.total + x * N
     return c.total
 }

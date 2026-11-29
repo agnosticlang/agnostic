@@ -33,6 +33,8 @@ private:
     ast::StructDecl parseStructDecl();
     ast::EnumDecl parseEnumDecl();
     std::vector<ast::Parameter> parseParamList();
+    ast::ParamMode parseParamMode();
+    std::vector<ast::Expression> parseArgList();
     std::string parseOptionalReturnType();
 
     ast::Statement parseStatement();

@@ -199,6 +199,8 @@ ast::Expression cloneExpr(const ast::Expression& e) {
                 copy.name = node.name;
                 copy.index = std::make_unique<ast::Expression>(cloneExpr(*node.index));
                 out.node = std::move(copy);
+            } else if constexpr (std::is_same_v<T, ast::ArgModeExpr>) {
+                out.node = ast::ArgModeExpr{node.mode, std::make_unique<ast::Expression>(cloneExpr(*node.operand))};
             } else if constexpr (std::is_same_v<T, ast::SliceExpr>) {
                 ast::SliceExpr copy;
                 copy.name = node.name;
@@ -601,6 +603,8 @@ void rewriteExpr(ast::Expression& e, MonoState& st, const GenSubst& subst) {
                 for (auto& a : node.args) rewriteExpr(a, st, subst);
             } else if constexpr (std::is_same_v<T, ast::ArrayAccessExpr>) {
                 rewriteExpr(*node.index, st, subst);
+            } else if constexpr (std::is_same_v<T, ast::ArgModeExpr>) {
+                rewriteExpr(*node.operand, st, subst);
             } else if constexpr (std::is_same_v<T, ast::SliceExpr>) {
                 if (node.low) rewriteExpr(*node.low, st, subst);
                 if (node.high) rewriteExpr(*node.high, st, subst);
@@ -711,7 +715,7 @@ std::string instantiateFunction(const ast::Function& tmpl, const std::vector<Gen
     for (auto& p : tmpl.params) {
         if (p.isComptime) continue;
         concrete.params.push_back(
-            ast::Parameter{p.name, rewriteTypeString(p.type, st, subst.types), false, p.line, p.column});
+            ast::Parameter{p.name, rewriteTypeString(p.type, st, subst.types), false, p.line, p.column, p.mode});
     }
     concrete.returnType = rewriteTypeString(tmpl.returnType, st, subst.types);
     concrete.body = cloneStmts(tmpl.body);

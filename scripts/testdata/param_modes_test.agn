@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+struct Point {
+    x int
+    y int
+}
+
+struct Counter {
+    total int
+}
+
+func (c Counter) get() int {
+    return c.total
+}
+
+func (c mut Counter) add(n int) {
+    c.total = c.total + n
+}
+
+func (c own Counter) drain() int {
+    c.total = c.total + 1000
+    return c.total
+}
+
+func bump(x mut int) {
+    x = x + 1
+}
+
+func twice(x mut int) {
+    bump(mut x)
+    bump(mut x)
+}
+
+func move(p mut Point, dx int) {
+    p.x = p.x + dx
+}
+
+func fill(s mut []int, v int) {
+    s[0] = v
+}
+
+func keep(s own string) string {
+    return s
+}
+
+func set(comptime T type, x mut T, v T) {
+    x = v
+}
+
+func main() {
+    var n int = 1
+    bump(mut n)
+    twice(mut n)
+    stdio.Println(n)
+    var p Point = Point{x: 1, y: 2}
+    move(mut p, 10)
+    stdio.Println(p.x)
+    bump(mut p.y)
+    stdio.Println(p.y)
+    var arr [3]int
+    arr[1] = 5
+    bump(mut arr[1])
+    stdio.Println(arr[1])
+    var s []int = arr[:]
+    bump(mut s[1])
+    stdio.Println(arr[1])
+    fill(mut arr[:], 9)
+    stdio.Println(arr[0])
+    var c Counter = Counter{total: 0}
+    c.add(5)
+    stdio.Println(c.get())
+    stdio.Println(c.drain())
+    stdio.Println(c.get())
+    var name string = "abc"
+    stdio.PrintlnStr(keep(own name))
+    set(mut n, 42)
+    stdio.Println(n)
+    var q *int = &p.y
+    *q = 77
+    stdio.Println(p.y)
+}

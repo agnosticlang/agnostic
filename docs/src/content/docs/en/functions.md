@@ -56,3 +56,17 @@ func apply(f func(i64) -> i64, x i64) i64 {
 
 apply(double, 21)
 ```
+
+## Parameter modes
+
+| Form | Meaning | At the call site |
+|---|---|---|
+| `x T` | read only | `f(a)` |
+| `x mut T` | read and write | `f(mut a)` |
+| `x own T` | takes ownership | `f(own a)` |
+
+A plain parameter cannot be assigned to, and its fields and elements cannot be changed. A `mut` parameter changes the caller's variable, field, or element, so the argument must be one that can be modified, with exactly the parameter's type. A temporary slice such as `a[:]` can be passed to a `mut` slice parameter without `mut`. `own` is required when the argument is a variable or field holding a value that is moved: a `string`, a function, or a struct or array containing one.
+
+Method receivers take the same modes: `(c Counter)`, `(c mut Counter)`, `(c own Counter)`. Nothing is written before the dot at the call site. A method that changes its receiver needs `mut`.
+
+Function literals, and functions used as values, cannot have `mut` or `own` parameters yet.

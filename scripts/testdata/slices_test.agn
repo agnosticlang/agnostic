@@ -28,7 +28,7 @@ func sum(s []int) int {
     return total
 }
 
-func fill(s []int, v int) {
+func fill(s mut []int, v int) {
     var i int = 0
     for i < s.len {
         s[i] = v + i
@@ -47,7 +47,7 @@ func tail(s []int) []int {
 func main() {
     var arr [5]int
     var all []int = arr[:]
-    fill(all, 10)
+    fill(mut all, 10)
     stdio.Println(sum(all))
     stdio.Println(arr[4])
     var mid = arr[1:4]

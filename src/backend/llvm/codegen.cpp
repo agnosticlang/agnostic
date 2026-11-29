@@ -222,7 +222,9 @@ struct Codegen::Impl {
     llvm::FunctionType* fnTypeFor(const FunctionSignature& sig, bool withHiddenFirst) {
         std::vector<llvm::Type*> params;
         if (withHiddenFirst) params.push_back(ptrTy);
-        for (auto& p : sig.params) params.push_back(llvmType(p.second));
+        for (size_t i = 0; i < sig.params.size(); i++) {
+            params.push_back(sig.passedByReference(i) ? ptrTy : llvmType(sig.params[i].second));
+        }
         return llvm::FunctionType::get(llvmType(sig.returnType), params, false);
     }
 
@@ -509,10 +511,22 @@ struct Codegen::Impl {
             curEnv = envArg;
         }
 
-        for (auto& p : f.params) {
+        if (f.receiver && f.receiver->mode == ast::ParamMode::Own) {
+            auto& receiver = locals.at(f.receiver->name);
+            auto* copy = allocSlot(f.receiver->name, receiver.type);
+            builder.CreateStore(builder.CreateLoad(llvmType(receiver.type), receiver.addr), copy);
+            receiver.addr = copy;
+        }
+
+        for (size_t i = 0; i < f.params.size(); i++) {
+            auto& p = f.params[i];
             llvm::Argument* argVal = &*argIt++;
             argVal->setName(p.name);
             Type pType = checker.resolveTypeString(p.type);
+            if (sig.passedByReference(i)) {
+                locals[p.name] = LocalVar{argVal, pType};
+                continue;
+            }
             auto* slot = allocSlot(p.name, pType);
             builder.CreateStore(argVal, slot);
             locals[p.name] = LocalVar{slot, pType};
@@ -896,6 +910,39 @@ struct Codegen::Impl {
         return TypedValue{buf, Type{TypeKind::String}};
     }
 
+    TypedValue pointerTo(llvm::Value* address, const Type& type) {
+        Type pointer{TypeKind::Ptr};
+        pointer.pointee = std::make_shared<Type>(type);
+        return TypedValue{address, pointer};
+    }
+
+    TypedValue genAddress(ast::Expression& expr) {
+        if (auto* id = std::get_if<ast::IdentifierExpr>(&expr.node)) {
+            auto local = locals.find(id->name);
+            if (local != locals.end()) return pointerTo(local->second.addr, local->second.type);
+        }
+        if (auto* access = std::get_if<ast::FieldAccessExpr>(&expr.node)) {
+            auto object = genAddress(*access->object);
+            Type objectType = *object.type.pointee;
+            auto& fields = checker.structs().at(objectType.structName);
+            for (size_t i = 0; i < fields.size(); i++) {
+                if (fields[i].first != access->field) continue;
+                auto* field = builder.CreateStructGEP(structTypes.at(objectType.structName), object.value,
+                                                      unsigned(i));
+                return pointerTo(field, fields[i].second);
+            }
+        }
+        if (auto* access = std::get_if<ast::ArrayAccessExpr>(&expr.node)) {
+            auto& lv = locals.at(access->name);
+            auto* index = toI64(genExpr(*access->index));
+            auto* element = builder.CreateGEP(llvmType(lv.type), lv.addr, {llvm::ConstantInt::get(i64Ty, 0), index});
+            return pointerTo(element, *lv.type.elementType);
+        }
+        if (auto* deref = std::get_if<ast::DerefExpr>(&expr.node)) return genExpr(*deref->operand);
+        auto value = genExpr(expr);
+        return pointerTo(value.value, value.type);
+    }
+
     TypedValue genElementPtr(ast::ElementPtrExpr& expr) {
         Type element = checker.resolveTypeString(expr.elementType);
         auto data = genExpr(*expr.data);
@@ -1072,16 +1119,7 @@ struct Codegen::Impl {
             return TypedValue{byte, Type{TypeKind::U8}};
         }
         if (auto* n = std::get_if<ast::AddressOfExpr>(&expr.node)) {
-            if (auto* id = std::get_if<ast::IdentifierExpr>(&n->operand->node)) {
-                auto& lv = locals.at(id->name);
-                Type ptrType{TypeKind::Ptr};
-                ptrType.pointee = std::make_shared<Type>(lv.type);
-                return TypedValue{lv.addr, ptrType};
-            }
-            auto v = genExpr(*n->operand);
-            Type ptrType{TypeKind::Ptr};
-            ptrType.pointee = std::make_shared<Type>(v.type);
-            return TypedValue{v.value, ptrType};
+            return genAddress(*n->operand);
         }
         if (auto* n = std::get_if<ast::DerefExpr>(&expr.node)) {
             auto v = genExpr(*n->operand);
@@ -1153,7 +1191,8 @@ struct Codegen::Impl {
             args.push_back(llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(ptrTy)));
             for (size_t i = 0; i < argExprs.size(); i++) {
                 auto v = genExpr(argExprs[i]);
-                args.push_back(coerceValue(v, fit->second.params[i].second));
+                bool byReference = fit->second.passedByReference(i);
+                args.push_back(byReference ? v.value : coerceValue(v, fit->second.params[i].second));
             }
             auto* call = builder.CreateCall(fn, args);
             return TypedValue{call, fit->second.returnType};
@@ -1219,7 +1258,7 @@ struct Codegen::Impl {
 
         for (size_t i = 0; i < expr.args.size(); i++) {
             auto v = genExpr(expr.args[i]);
-            args.push_back(coerceValue(v, sig.params[i].second));
+            args.push_back(sig.passedByReference(i) ? v.value : coerceValue(v, sig.params[i].second));
         }
         auto* call = builder.CreateCall(fn, args);
         return TypedValue{call, sig.returnType};

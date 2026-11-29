@@ -330,11 +330,13 @@ void TypeChecker::registerFunctionSignature(const std::string& key, const ast::F
         currentColumn_ = func.receiver->column;
         std::string context = "for receiver '" + func.receiver->name + "'";
         sig.receiver = std::make_pair(func.receiver->name, resolveDeclaredType(func.receiver->type, context));
+        sig.receiverMode = func.receiver->mode;
     }
     for (auto& p : func.params) {
         currentLine_ = p.line;
         currentColumn_ = p.column;
         sig.params.emplace_back(p.name, resolveDeclaredType(p.type, "for parameter '" + p.name + "'"));
+        sig.modes.push_back(p.mode);
     }
     currentLine_ = func.line;
     currentColumn_ = func.column;
@@ -361,6 +363,93 @@ std::optional<Type> TypeChecker::lookupVar(const std::string& name) {
 
 void TypeChecker::declareVar(const std::string& name, const Type& type) {
     scopeStack_.back().vars[name] = type;
+    scopeStack_.back().readOnly.erase(name);
+}
+
+void TypeChecker::declareParam(const std::string& name, const Type& type, ast::ParamMode mode) {
+    declareVar(name, type);
+    if (mode == ast::ParamMode::Read) scopeStack_.back().readOnly.insert(name);
+}
+
+bool TypeChecker::isReadOnly(const std::string& name) const {
+    for (auto frame = scopeStack_.rbegin(); frame != scopeStack_.rend(); ++frame) {
+        if (frame->vars.count(name)) return frame->readOnly.count(name) != 0;
+    }
+    return false;
+}
+
+void TypeChecker::requireMutable(const std::string& name, const std::string& action) {
+    if (name.empty() || !isReadOnly(name)) return;
+    addError("cannot " + action + " '" + name + "': it is a read-only parameter (declare it 'mut' or 'own')");
+}
+
+static std::string placeRoot(const ast::Expression& expr) {
+    if (auto* n = std::get_if<ast::IdentifierExpr>(&expr.node)) return n->name;
+    if (auto* n = std::get_if<ast::FieldAccessExpr>(&expr.node)) return placeRoot(*n->object);
+    if (auto* n = std::get_if<ast::ArrayAccessExpr>(&expr.node)) return n->name;
+    if (auto* n = std::get_if<ast::DerefExpr>(&expr.node)) {
+        if (auto* element = std::get_if<ast::ElementPtrExpr>(&n->operand->node)) return placeRoot(*element->data);
+    }
+    if (auto* n = std::get_if<ast::MakeSliceExpr>(&expr.node)) {
+        if (auto* address = std::get_if<ast::AddressOfExpr>(&n->data->node)) return placeRoot(*address->operand);
+        return placeRoot(*n->data);
+    }
+    return "";
+}
+
+static bool isCopyType(
+    const std::unordered_map<std::string, std::vector<std::pair<std::string, Type>>>& structs, const Type& type) {
+    if (type.kind == TypeKind::String || type.kind == TypeKind::Function) return false;
+    if (type.kind == TypeKind::Array) return isCopyType(structs, *type.elementType);
+    if (type.kind != TypeKind::Struct || type.isSlice()) return true;
+    auto found = structs.find(type.structName);
+    if (found == structs.end()) return true;
+    for (auto& [name, fieldType] : found->second) {
+        if (!isCopyType(structs, fieldType)) return false;
+    }
+    return true;
+}
+
+void TypeChecker::checkArgumentMode(ast::Expression& arg, ast::ParamMode mode, const Type& type, const Type& paramType,
+                                    const std::string& what) {
+    std::optional<ast::ParamMode> written;
+    if (auto* wrapped = std::get_if<ast::ArgModeExpr>(&arg.node)) {
+        written = wrapped->mode;
+        ast::Expression inner = std::move(*wrapped->operand);
+        arg = std::move(inner);
+    }
+    std::string root = placeRoot(arg);
+
+    if (mode == ast::ParamMode::Read) {
+        if (written) addError(what + " is read-only, remove 'mut' or 'own'");
+        return;
+    }
+    if (mode == ast::ParamMode::Own) {
+        if (written == ast::ParamMode::Mut) addError(what + " takes ownership, write 'own' instead of 'mut'");
+        else if (!written && !root.empty() && !isCopyType(structs_, paramType)) {
+            addError(what + " takes ownership, write 'own' before the argument");
+        }
+        return;
+    }
+    if (written != ast::ParamMode::Mut) {
+        bool temporarySlice = paramType.isSlice() && std::get_if<ast::MakeSliceExpr>(&arg.node);
+        if (!temporarySlice) {
+            addError(what + " is modified by the call, write 'mut' before the argument");
+            return;
+        }
+    }
+    if (root.empty()) {
+        addError(what + " needs a variable, field, or element that can be modified");
+        return;
+    }
+    requireMutable(root, "modify");
+    if (type.kind != TypeKind::Unknown && !(type == paramType)) {
+        addError(what + " is 'mut', its type must be exactly " + paramType.toString() + ", got " + type.toString());
+    }
+    if (!paramType.isSlice()) {
+        ast::Expression address{ast::AddressOfExpr{std::make_unique<ast::Expression>(std::move(arg))}};
+        arg = std::move(address);
+    }
 }
 
 void TypeChecker::expectBool(const Type& type, const std::string& what) {
@@ -541,8 +630,10 @@ void TypeChecker::checkFunctionBody(ast::Function& func, const std::string& key,
     scopeStack_.push_back(ScopeFrame{});
 
     auto& sig = functions_.at(key);
-    if (func.receiver) declareVar(func.receiver->name, sig.receiver->second);
-    for (auto& [name, type] : sig.params) declareVar(name, type);
+    if (func.receiver) declareParam(func.receiver->name, sig.receiver->second, sig.receiverMode);
+    for (size_t i = 0; i < sig.params.size(); i++) {
+        declareParam(sig.params[i].first, sig.params[i].second, sig.mode(i));
+    }
 
     returnTypeStack_.push_back(sig.returnType);
     for (auto& stmt : func.body) checkStatement(stmt);
@@ -625,6 +716,7 @@ void TypeChecker::checkStatement(ast::Statement& stmt) {
     if (auto* n = std::get_if<ast::AssignmentStmt>(&stmt.node)) {
         Type exprType = checkExpression(n->value);
         auto varType = lookupVar(n->name);
+        if (varType) requireMutable(n->name, "assign to");
         if (!varType) addError("variable '" + n->name + "' not declared" + didYouMean(n->name, visibleVarNames()));
         else if (!assignable(n->value, exprType, *varType)) {
             addError("type mismatch in assignment to '" + n->name + "': expected " + varType->toString() +
@@ -635,6 +727,7 @@ void TypeChecker::checkStatement(ast::Statement& stmt) {
     if (auto* n = std::get_if<ast::ArrayAssignmentStmt>(&stmt.node)) {
         auto varType = lookupVar(n->name);
         if (!varType) { addError("variable '" + n->name + "' not declared" + didYouMean(n->name, visibleVarNames())); return; }
+        requireMutable(n->name, "modify");
         if (varType->isSlice()) {
             Type element = *varType->elementType;
             checkIntegerBound(checkExpression(n->index), "slice index");
@@ -673,6 +766,7 @@ void TypeChecker::checkStatement(ast::Statement& stmt) {
     if (auto* n = std::get_if<ast::FieldAssignmentStmt>(&stmt.node)) {
         Type objType = checkExpression(n->object);
         Type valueType = checkExpression(n->value);
+        requireMutable(placeRoot(n->object), "modify");
         if (objType.kind != TypeKind::Struct || objType.isSlice()) {
             addError("field assignment requires a struct type, got " + objType.toString());
             return;
@@ -1064,6 +1158,8 @@ Type TypeChecker::checkFunctionLiteral(ast::FunctionLiteralExpr& lit) {
 
     std::vector<Type> paramTypes;
     for (auto& p : lit.params) {
+        if (p.mode != ast::ParamMode::Read) addError("function literals cannot have 'mut' or 'own' parameters yet");
+        frame.readOnly.insert(p.name);
         Type t = resolveDeclaredType(p.type, "for parameter '" + p.name + "' of a function literal");
         frame.vars[p.name] = t;
         paramTypes.push_back(t);
@@ -1114,6 +1210,12 @@ Type TypeChecker::checkExpression(ast::Expression& expr) {
         if (auto v = lookupVar(n->name)) return *v;
         auto it = functions_.find(n->name);
         if (it != functions_.end() && !it->second.receiver) {
+            for (size_t i = 0; i < it->second.params.size(); i++) {
+                if (it->second.mode(i) != ast::ParamMode::Read) {
+                    addError("function '" + n->name + "' has 'mut' or 'own' parameters and cannot be used as a value yet");
+                    break;
+                }
+            }
             Type t; t.kind = TypeKind::Function;
             for (auto& [pname, ptype] : it->second.params) { (void)pname; t.paramTypes.push_back(ptype); }
             t.returnType = std::make_shared<Type>(it->second.returnType);
@@ -1125,6 +1227,8 @@ Type TypeChecker::checkExpression(ast::Expression& expr) {
         addError("variable '" + n->name + "' not declared" + didYouMean(n->name, candidates));
         return Type{TypeKind::Unknown};
     }
+
+    if (auto* n = std::get_if<ast::ArgModeExpr>(&expr.node)) return checkExpression(*n->operand);
 
     if (auto* n = std::get_if<ast::BinaryExpr>(&expr.node)) {
         Type l = checkExpression(*n->left);
@@ -1214,6 +1318,9 @@ Type TypeChecker::checkExpression(ast::Expression& expr) {
             }
             for (size_t i = 0; i < n->args.size() && i < sig.params.size(); i++) {
                 Type argType = i < checkedTypes.size() ? checkedTypes[i] : checkExpression(n->args[i]);
+                checkArgumentMode(n->args[i], sig.mode(i), argType, sig.params[i].second,
+                                  "argument " + std::to_string(i) + " of '" + n->function + "'");
+                if (sig.passedByReference(i)) continue;
                 if (!assignable(n->args[i], argType, sig.params[i].second)) {
                     addError("argument " + std::to_string(i) + " of '" + n->function + "': expected " +
                               sig.params[i].second.toString() + ", got " + argType.toString() +
@@ -1230,6 +1337,8 @@ Type TypeChecker::checkExpression(ast::Expression& expr) {
             }
             for (size_t i = 0; i < n->args.size() && i < localType->paramTypes.size(); i++) {
                 Type argType = checkExpression(n->args[i]);
+                checkArgumentMode(n->args[i], ast::ParamMode::Read, argType, localType->paramTypes[i],
+                                  "argument " + std::to_string(i) + " of closure call");
                 if (!assignable(n->args[i], argType, localType->paramTypes[i])) {
                     addError("argument " + std::to_string(i) + " of closure call: expected " +
                               localType->paramTypes[i].toString() + ", got " + argType.toString() +
@@ -1264,6 +1373,8 @@ Type TypeChecker::checkExpression(ast::Expression& expr) {
                 }
                 for (size_t i = 0; i < n->args.size() && i < fnType.paramTypes.size(); i++) {
                     Type argType = checkExpression(n->args[i]);
+                    checkArgumentMode(n->args[i], ast::ParamMode::Read, argType, fnType.paramTypes[i],
+                                      "argument " + std::to_string(i) + " of '" + n->member + "'");
                     if (!assignable(n->args[i], argType, fnType.paramTypes[i])) {
                         addError("argument " + std::to_string(i) + " of '" + n->member + "': expected " +
                                   fnType.paramTypes[i].toString() + ", got " + argType.toString() +
@@ -1321,12 +1432,16 @@ Type TypeChecker::checkExpression(ast::Expression& expr) {
             return Type{TypeKind::Unknown};
         }
         auto& sig = it->second;
+        if (isMethod && sig.receiverMode == ast::ParamMode::Mut) requireMutable(n->object, "call a 'mut' method on");
         if (n->args.size() != sig.params.size()) {
             addError("function '" + key + "' expects " + std::to_string(sig.params.size()) +
                       " arguments, got " + std::to_string(n->args.size()));
         }
         for (size_t i = 0; i < n->args.size() && i < sig.params.size(); i++) {
             Type argType = i < checkedTypes.size() ? checkedTypes[i] : checkExpression(n->args[i]);
+            checkArgumentMode(n->args[i], sig.mode(i), argType, sig.params[i].second,
+                              "argument " + std::to_string(i) + " of '" + key + "'");
+            if (sig.passedByReference(i)) continue;
             if (!assignable(n->args[i], argType, sig.params[i].second)) {
                 addError("argument " + std::to_string(i) + " of '" + key + "': expected " +
                           sig.params[i].second.toString() + ", got " + argType.toString() +

@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+func bump(x mut int) {}
+
+func f() {
+    var n int = 1
+    bump(n)
+}
+
+func main() {}

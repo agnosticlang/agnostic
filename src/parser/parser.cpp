@@ -249,12 +249,42 @@ std::vector<ast::Parameter> Parser::parseParamList() {
         size_t column = current().column;
         advance();
         if (current().kind == TokenKind::Colon) advance();
+        ast::ParamMode mode = parseParamMode();
         auto type = tryParseType();
         if (!type) error("expected parameter type");
-        params.push_back(ast::Parameter{name, *type, isComptime, line, column});
+        params.push_back(ast::Parameter{name, *type, isComptime, line, column, mode});
         if (current().kind == TokenKind::Comma) advance();
     }
     return params;
+}
+
+ast::ParamMode Parser::parseParamMode() {
+    bool isMut = isWord(0, "mut");
+    if (!isMut && !isWord(0, "own")) return ast::ParamMode::Read;
+    switch (peek(1).kind) {
+        case TokenKind::Identifier: case TokenKind::Star: case TokenKind::Func: case TokenKind::LBracket:
+            advance();
+            return isMut ? ast::ParamMode::Mut : ast::ParamMode::Own;
+        default:
+            return ast::ParamMode::Read;
+    }
+}
+
+std::vector<ast::Expression> Parser::parseArgList() {
+    std::vector<ast::Expression> args;
+    while (current().kind != TokenKind::RightParen) {
+        bool isMut = isWord(0, "mut");
+        if ((isMut || isWord(0, "own")) && peek(1).kind == TokenKind::Identifier) {
+            advance();
+            auto mode = isMut ? ast::ParamMode::Mut : ast::ParamMode::Own;
+            args.push_back(ast::Expression{ast::ArgModeExpr{mode, box(parseExpression())}});
+        } else {
+            args.push_back(parseExpression());
+        }
+        if (current().kind == TokenKind::Comma) advance();
+    }
+    expect(TokenKind::RightParen);
+    return args;
 }
 
 std::string Parser::parseOptionalReturnType() {
@@ -295,10 +325,11 @@ ast::Function Parser::parseFunction() {
         size_t recvLine = current().line;
         size_t recvColumn = current().column;
         advance();
+        ast::ParamMode recvMode = parseParamMode();
         auto recvType = tryParseType();
         if (!recvType) error("expected receiver type");
         expect(TokenKind::RightParen);
-        receiver = ast::Parameter{recvName, *recvType, false, recvLine, recvColumn};
+        receiver = ast::Parameter{recvName, *recvType, false, recvLine, recvColumn, recvMode};
     }
 
     if (current().kind != TokenKind::Identifier) error("expected function name");
@@ -956,12 +987,7 @@ ast::Expression Parser::parsePrimary() {
 
                 if (current().kind == TokenKind::LeftParen) {
                     advance();
-                    std::vector<ast::Expression> args;
-                    while (current().kind != TokenKind::RightParen) {
-                        args.push_back(parseExpression());
-                        if (current().kind == TokenKind::Comma) advance();
-                    }
-                    expect(TokenKind::RightParen);
+                    std::vector<ast::Expression> args = parseArgList();
                     ast::MethodCallExpr call;
                     call.object = name;
                     call.member = member;
@@ -974,13 +1000,7 @@ ast::Expression Parser::parsePrimary() {
 
             if (current().kind == TokenKind::LeftParen) {
                 advance();
-                std::vector<ast::Expression> args;
-                while (current().kind != TokenKind::RightParen) {
-                    args.push_back(parseExpression());
-                    if (current().kind == TokenKind::Comma) advance();
-                }
-                expect(TokenKind::RightParen);
-                return ast::Expression{ast::CallExpr{name, std::move(args)}};
+                return ast::Expression{ast::CallExpr{name, parseArgList()}};
             }
 
             if (current().kind == TokenKind::LBracket) return parseIndexOrSlice(name);
