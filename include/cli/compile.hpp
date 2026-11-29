@@ -20,7 +20,7 @@ struct CompileRequest {
     bool quiet = false;
 };
 
-void setExecutablePath(const char* argv0);
+void initializeToolchain(const char* argv0);
 
 bool runTool(const std::vector<std::string>& args, const std::string& stdoutFile = "");
 

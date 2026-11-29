@@ -31,6 +31,7 @@ namespace agn::cli {
 namespace {
 
 fs::path executable;
+std::vector<std::string> startEnvironment;
 
 fs::path executableDir() { return executable.parent_path(); }
 
@@ -95,7 +96,8 @@ struct TemporaryDirectory {
 
 } // namespace
 
-void setExecutablePath(const char* argv0) {
+void initializeToolchain(const char* argv0) {
+    for (char** variable = environ; *variable; variable++) startEnvironment.emplace_back(*variable);
     std::error_code ec;
     executable = fs::read_symlink("/proc/self/exe", ec);
     if (ec) executable = fs::weakly_canonical(fs::absolute(argv0));
@@ -106,6 +108,10 @@ bool runTool(const std::vector<std::string>& args, const std::string& stdoutFile
     for (auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
     argv.push_back(nullptr);
 
+    std::vector<char*> environment;
+    for (auto& variable : startEnvironment) environment.push_back(variable.data());
+    environment.push_back(nullptr);
+
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
     if (!stdoutFile.empty()) {
@@ -113,7 +119,7 @@ bool runTool(const std::vector<std::string>& args, const std::string& stdoutFile
                                          0600);
     }
     pid_t pid;
-    int err = posix_spawnp(&pid, argv[0], &actions, nullptr, argv.data(), environ);
+    int err = posix_spawnp(&pid, argv[0], &actions, nullptr, argv.data(), environment.data());
     posix_spawn_file_actions_destroy(&actions);
     if (err != 0) {
         std::cerr << "error: could not run '" << args[0] << "': " << std::strerror(err) << "\n";

@@ -108,7 +108,7 @@ int main(int argc, char** argv) {
         printUsage(std::cerr);
         return 1;
     }
-    agn::cli::setExecutablePath(argv[0]);
+    agn::cli::initializeToolchain(argv[0]);
 
     const Command* command = nullptr;
     for (auto& candidate : kCommands) {
