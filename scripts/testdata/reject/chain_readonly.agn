@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+struct C {
+    n int
+}
+
+struct O {
+    c C
+}
+
+func (c mut C) bump() {
+    c.n += 1
+}
+
+func f(o O) {
+    o.c.bump()
+}
+
+func main() {
+}

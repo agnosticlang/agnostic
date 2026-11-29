@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+import "string"
+
+/* a block comment
+   over two lines */
+
+struct Inner {
+    name string
+    count int
+}
+
+func (i Inner) size() -> int {
+    return string.len(i.name) + i.count
+}
+
+func (i mut Inner) grow(by int) {
+    i.count += by
+    i.name = i.name ++ "+"
+}
+
+func (i own Inner) take() -> string {
+    return clone(i.name)
+}
+
+struct Outer {
+    inner Inner
+    run func(int) -> int
+}
+
+func make(n int) -> Outer {
+    return Outer{
+        inner: Inner{name: "ab" ++ "c", count: n},
+        run: func(x int) -> int {
+            return x * 2
+        },
+    }
+}
+
+func sum(
+    a int,
+    b int,
+) -> int {
+    return a +
+        b
+}
+
+func grade(x int) -> int {
+    if x > 10 {
+        return 3
+    } else if x > 5 {
+        return 2
+    } else if x > 0 {
+        return 1
+    } else {
+        return 0
+    }
+}
+
+func check(i Inner) -> bool {
+    return i.count > 0
+}
+
+func churn(n int) -> int {
+    var total int = make(n).inner.size() + make(n).run(n) + string.len(make(n).inner.name)
+    make(n).inner.grow(1)
+    total += string.len(Inner{name: "t" ++ "u", count: n}.take())
+    return total
+}
+
+func main() {
+    var x int = 10
+    x += 5
+    x -= 3
+    x *= 4
+    x /= 6
+    x %= 5
+    x <<= 4
+    x >>= 1
+    x |= 1
+    x &= 29
+    x ^= 2
+    stdio.Println(x)
+
+    var s string = "a"
+    s ++= "b"
+    s ++=
+        "c"
+    stdio.PrintlnStr(s)
+
+    var o Outer = make(1)
+    o.inner.grow(2)
+    o.inner.count += 1
+    stdio.Println(o.inner.size())
+    stdio.Println(o.run(4))
+    stdio.PrintlnStr(o.inner.name)
+
+    var list [3]Inner
+    list[0] = Inner{name: "x" ++ "y", count: 1}
+    list[0].count = 5
+    list[0].name = list[0].name ++ "z"
+    var at int = 0
+    list[at].count += 1
+    list[at].grow(3)
+    stdio.Println(list[0].size())
+    stdio.PrintlnStr(list[at].name)
+
+    var counts [2]int
+    counts[1] += 7
+    counts[at] -= 2
+    stdio.Println(counts[0] * 100 + counts[1])
+
+    stdio.Println(grade(20) * 1000 + grade(7) * 100 + grade(1) * 10 + grade(-1))
+    stdio.Println(sum(
+        0x1F,
+        0b101,
+    ))
+    if check(Inner{name: "q", count: 1}) &&
+        (1 +
+            2) == 3 {
+        stdio.Println(1)
+    }
+    stdio.Println(make(2).inner.count)
+
+    var total int = 0
+    var i int = 0
+    for i < 3000 {
+        total += churn(i % 7)
+        i += 1
+    }
+    stdio.Println(total)
+}

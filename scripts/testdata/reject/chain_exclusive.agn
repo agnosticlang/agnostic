@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+struct C {
+    n int
+}
+
+struct O {
+    c C
+}
+
+func (c mut C) set(v mut int) {
+    v = c.n
+}
+
+func main() {
+    var o O = O{c: C{n: 1}}
+    o.c.set(mut o.c.n)
+}

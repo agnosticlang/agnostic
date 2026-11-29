@@ -323,6 +323,12 @@ for backend in llvm gcc; do
     expect_limited_run defaults "scripts/testdata/defaults_test.agn" "$defaults_output" "$backend"
 done
 expect_windows_run defaults "scripts/testdata/defaults_test.agn" "$defaults_output"
+
+syntax_output="$(printf '27\nabc\n8\n8\nabc+\n13\nxyz+\n-193\n3210\n36\n1\n2\n50982')"
+for backend in llvm gcc; do
+    expect_limited_run syntax "scripts/testdata/syntax_test.agn" "$syntax_output" "$backend" 8192
+done
+expect_windows_run syntax "scripts/testdata/syntax_test.agn" "$syntax_output"
 expect_fatal array_oob "scripts/testdata/array_oob_test.agn" "fatal error: index out of range" 2
 expect_fatal div_zero "scripts/testdata/div_zero_test.agn" "fatal error: division by zero" 2
 expect_fatal div_overflow "scripts/testdata/div_overflow_test.agn" "fatal error: integer overflow in division" 2
@@ -475,4 +481,30 @@ expect_reject template_struct "scripts/testdata/reject/template_struct.agn" "can
 expect_reject main_signature "scripts/testdata/reject/main_signature.agn" "'main' takes no parameters"
 expect_reject builtin_type_name "scripts/testdata/reject/builtin_type_name.agn" "'int' is a built-in type name"
 expect_reject no_main "scripts/testdata/reject/no_main.agn" "has no 'main' function"
+expect_reject print_float "scripts/testdata/reject/print_float.agn" "use stdio.PrintlnFloat"
+expect_reject string_plus "scripts/testdata/reject/string_plus.agn" "use '++' to join strings"
+expect_reject missing_import "scripts/testdata/reject/missing_import.agn" 'add: import "math"'
+expect_reject unclosed_string "scripts/testdata/reject/unclosed_string.agn" "this string is never closed"
+expect_reject unclosed_comment "scripts/testdata/reject/unclosed_comment.agn" "this comment is never closed"
+expect_reject unclosed_block "scripts/testdata/reject/unclosed_block.agn" "this block is never closed with '}'"
+expect_reject unknown_escape "scripts/testdata/reject/unknown_escape.agn" "unknown escape '\\q'"
+expect_reject big_literal "scripts/testdata/reject/big_literal.agn" "integer literal is too large"
+expect_reject bad_number "scripts/testdata/reject/bad_number.agn" "invalid number"
+expect_reject char_literal "scripts/testdata/reject/char_literal.agn" "character literals are not supported"
+expect_reject semicolon "scripts/testdata/reject/semicolon.agn" "';' is not used"
+expect_reject short_declaration "scripts/testdata/reject/short_declaration.agn" "write 'var name = value'"
+expect_reject increment "scripts/testdata/reject/increment.agn" "to add one write 'i += 1'"
+expect_reject decrement "scripts/testdata/reject/decrement.agn" "write 'i -= 1'"
+expect_reject unused_expression "scripts/testdata/reject/unused_expression.agn" "this expression does nothing"
+expect_reject concat_number "scripts/testdata/reject/concat_number.agn" "'++' joins strings, got i64"
+expect_reject assign_call "scripts/testdata/reject/assign_call.agn" "this expression cannot be assigned to"
+expect_reject compound_call_index "scripts/testdata/reject/compound_call_index.agn" "the left side of a compound assignment"
+expect_reject array_literal "scripts/testdata/reject/array_literal.agn" "array literals are not supported"
+expect_reject array_param "scripts/testdata/reject/array_param.agn" "a fixed array type '[N]T' is only allowed in a variable declaration"
+expect_reject c_style_for "scripts/testdata/reject/c_style_for.agn" "'for' takes only a condition"
+expect_reject template_unclosed "scripts/testdata/reject/template_unclosed.agn" "'\$(' in this string is never closed"
+expect_reject template_expression "scripts/testdata/reject/template_expression.agn" "in '\$(1 + )': expected an expression"
+expect_reject chain_readonly "scripts/testdata/reject/chain_readonly.agn" "cannot call a 'mut' method on 'o'"
+expect_reject chain_exclusive "scripts/testdata/reject/chain_exclusive.agn" "conflicting access"
+expect_reject chain_move "scripts/testdata/reject/chain_move.agn" "cannot move a field out of its owner"
 exit $fail
