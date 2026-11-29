@@ -67,7 +67,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install build dependencies
-        run: dnf install -y cmake ninja-build llvm-devel clang gcc-c++ libgccjit-devel libgit2-devel pkgconf-pkg-config rpm-build git
+        run: dnf install -y cmake ninja-build llvm-devel clang gcc-c++ libgccjit-devel 'pkgconfig(libgit2)' pkgconf-pkg-config rpm-build git
 
       - name: Build and package
         run: |
@@ -89,7 +89,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install build dependencies
-        run: apk add --no-cache alpine-sdk cmake llvm-dev clang g++ libgccjit-dev libgit2-dev pkgconf sudo
+        run: |
+          apk update
+          apk add alpine-sdk cmake llvm-dev clang g++ libgccjit-dev libgit2-dev pkgconf sudo
 
       - name: Build package
         run: |
