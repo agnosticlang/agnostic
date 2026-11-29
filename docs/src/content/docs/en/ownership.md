@@ -7,7 +7,7 @@ Every value has one owner.
 
 ## Copied and moved types
 
-Integers, floats, `bool`, enums without data, raw pointers, and slices are copied. `string`, function values, [`Vec<T>`](/en/types/#vec), and [`Box<T>`](/en/types/#box) are moved. A struct, [enum with data](/en/types/#variants-with-data), or array is copied if all its parts are copied, and moved otherwise.
+Integers, floats, `bool`, enums without data, raw pointers, and slices are copied. `string`, function values, [`Vec<T>`](/en/types/#vec), [`Map<K, V>`](/en/types/#map), and [`Box<T>`](/en/types/#box) are moved. A struct, [enum with data](/en/types/#variants-with-data), or array is copied if all its parts are copied, and moved otherwise.
 
 ## Moves
 

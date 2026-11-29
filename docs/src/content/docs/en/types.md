@@ -122,6 +122,49 @@ One call or expression cannot use an element or a slice of a `Vec` and also modi
 
 If the program declares its own generic struct named `Vec`, type names refer to it.
 
+## Map
+
+`Map<K, V>` is a table of keys and values that owns both. A `Map<K, V>` declared without a value is empty and allocates no memory. It is a moved type, and its keys and values are freed with it.
+
+```agn
+var ages Map<string, int>    // empty
+ages["anna"] = 30            // adds or replaces
+ages["anna"] += 1
+if ages.has("anna") {
+    stdio.Println(ages["anna"])
+}
+var old int = ages.remove("anna")
+var count int = ages.len
+ages.clear()
+```
+
+A key is an integer, a `bool`, a `string`, or an enum without data. A value can have any type.
+
+- `m.len` is the number of entries.
+- `m[k] = v` adds an entry or replaces its value; a moved value is moved in. A `string` key is moved in too, so write `m[clone(k)] = v` to keep it. If the key was already there, the old value is freed.
+- `m[k]` reads the value. A missing key stops the program with `fatal error: key not found in a Map`.
+- `m[k] += v` and `m[k].field = v` change an entry that exists. They only read the key, and a missing key stops the program.
+- `m.has(k)` is `true` if the key is there.
+- `m.remove(k)` removes the entry and returns its value. A missing key stops the program.
+- `m.clear()` removes all entries.
+- `m.keys()` returns a `Vec<K>` with copies of the keys, in the order they were added. Replacing a value keeps the order. A key that was removed and added again goes to the end.
+- `clone(m)` copies a `Map` whose values are copied types. `string` keys are copied.
+
+A moved value cannot be moved out through `m[k]`; use `remove` or `replace`. As with [`Vec`](#vec), one call or expression cannot use `m[k]` and also modify that `Map`.
+
+```agn
+var names Vec<string> = ages.keys()
+var i int = 0
+for i < names.len {
+    stdio.Println(ages[names[i]])
+    i += 1
+}
+```
+
+Reading, writing, and removing take constant time on average. `keys` copies every key.
+
+If the program declares its own generic struct named `Map`, type names refer to it.
+
 ## Box
 
 `Box<T>` owns one value of type `T` on the heap. `box(value)` makes it; a value of a moved type is moved into the box. A `Box<T>` declared without a value is empty. A box is a moved type, and its value is freed with it.

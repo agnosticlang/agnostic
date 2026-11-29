@@ -129,7 +129,7 @@ Integer division or remainder by zero stops the program with `fatal error: divis
 var greeting string = "foo" ++ "bar"
 ```
 
-`a += b` is short for `a = a + b`. The same form exists for `-`, `*`, `/`, `%`, `++`, `&`, `|`, `^`, `<<`, and `>>`. The left side is a variable, a field, a dereferenced pointer, or an array element indexed by a variable or a number. There are no `++` and `--` increment statements.
+`a += b` is short for `a = a + b`. The same form exists for `-`, `*`, `/`, `%`, `++`, `&`, `|`, `^`, `<<`, and `>>`. The left side is a variable, a field, a dereferenced pointer, or an element of an array, `Vec`, or [`Map`](/en/types/#map) indexed by a variable, a number, or a string literal. There are no `++` and `--` increment statements.
 
 `++` takes two strings. To put another value into a string, use [interpolation](#string-interpolation). An expression that is not a call cannot be used as a statement.
 
