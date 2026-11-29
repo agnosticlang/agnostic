@@ -3,6 +3,7 @@
 #include "cli/compile.hpp"
 
 #include "cli/native.hpp"
+#include "cli/report.hpp"
 
 #include "backend/gcc/backend.hpp"
 #include "backend/llvm/codegen.hpp"
@@ -58,19 +59,6 @@ fs::path findStdlib(const fs::path& exeDir) {
         if (fs::exists(candidate)) return candidate;
     }
     return candidates[2];
-}
-
-void reportErrors(const std::string& summary, const std::vector<agn::parser::TypeError>& errors,
-                  const std::map<std::string, SourceFile>& sources) {
-    std::cerr << summary << " with " << errors.size() << " error(s):\n";
-    for (auto& e : errors) {
-        auto source = sources.find(e.file);
-        const SourceFile file = source == sources.end() ? SourceFile{e.file, ""} : source->second;
-        std::string message = e.location.empty() ? e.message : e.message + " (in " + e.location + ")";
-        agn::misc::CompileError err(agn::misc::ErrorKind::Type, message, file.path, e.line, e.column);
-        err.withSourceLine(agn::misc::extractSourceLine(file.text, e.line));
-        err.display();
-    }
 }
 
 bool wouldOverwrite(const std::string& output, const std::string& source) {
@@ -140,6 +128,7 @@ int compile(const CompileRequest& request) {
     ModuleLoader loader(request.packages, findStdlib(exeDir));
     std::vector<agn::parser::SourceUnit> mainUnits;
     std::map<std::string, SourceFile> sources;
+    ModuleNames names;
     std::vector<NativeSource> natives;
     agn::ast::Program program;
     try {
@@ -149,10 +138,11 @@ int compile(const CompileRequest& request) {
         else if (request.packages.front().isProject) loader.addMainNatives();
         auto loaded = loader.take();
         sources = std::move(loaded.sources);
+        names = moduleNames(mainUnits, loaded.modules);
         natives = std::move(loaded.natives);
         auto unresolved = agn::parser::resolveModules(mainUnits, loaded.modules, program);
         if (!unresolved.empty()) {
-            reportErrors("name resolution failed", unresolved, sources);
+            reportErrors("name resolution failed", unresolved, sources, names);
             return 1;
         }
         program.structs.insert(program.structs.begin(), std::make_move_iterator(loaded.prelude.begin()),
@@ -165,13 +155,13 @@ int compile(const CompileRequest& request) {
     agn::parser::Monomorphizer monomorphizer(program, targetOs, "x86_64");
     auto monoErrors = monomorphizer.run();
     if (!monoErrors.empty()) {
-        reportErrors("generic instantiation failed", monoErrors, sources);
+        reportErrors("generic instantiation failed", monoErrors, sources, names);
         return 1;
     }
 
     agn::parser::TypeChecker checker(monomorphizer, targetOs, "x86_64");
     if (!checker.checkProgram(program)) {
-        reportErrors("type checking failed", checker.errors(), sources);
+        reportErrors("type checking failed", checker.errors(), sources, names);
         return 1;
     }
     if (library) {

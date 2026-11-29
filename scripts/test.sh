@@ -837,4 +837,7 @@ expect_command script_missing_file 1 "did not create the file 'missing.agn'" bui
 expect_state script_in_lock 'grep -q "^build = true" agnostic.lock'
 sed "s/\"scripted\"\]/\"scripted\", \"absent\"]/" "$WORK_DIR/scriptapp.toml" > "$GIT_APP/agnostic.toml"
 expect_command script_unknown_permission 1 "'allow-build' names 'absent'" build
+
+expect_reject generic_name "scripts/testdata/reject/generic_name.agn" "(in wrong<string>)"
+expect_reject module_alias_name "scripts/testdata/reject/module_alias_name.agn" "module 'short' has no function 'Missing'"
 exit $fail

@@ -48,6 +48,7 @@ struct MonoState {
     std::unordered_map<std::string, ast::Function> functionTemplates;
     std::unordered_map<std::string, ast::Function> methodTemplates;
     std::unordered_map<std::string, GenericOrigin> origins;
+    std::unordered_map<std::string, GenericOrigin> functionOrigins;
     std::unordered_set<std::string> registeredFns;
     std::unordered_set<std::string> inProgressFns;
     std::vector<ast::Function> newFunctions;
@@ -758,6 +759,7 @@ std::string instantiateFunction(const ast::Function& tmpl, const std::vector<Gen
 
     st.inProgressFns.erase(registryKey);
     st.registeredFns.insert(registryKey);
+    st.functionOrigins[mangled] = GenericOrigin{name, keys};
     st.newFunctions.push_back(std::move(concrete));
     return mangled;
 }
@@ -898,12 +900,14 @@ std::string Monomorphizer::sourceNames(std::string text) const {
         size_t at = std::string::npos;
         const std::string* mangled = nullptr;
         const GenericOrigin* origin = nullptr;
-        for (auto& [name, from] : impl_->state.origins) {
-            size_t found = text.find(name);
-            if (found == std::string::npos || (mangled && name.size() <= mangled->size())) continue;
-            at = found;
-            mangled = &name;
-            origin = &from;
+        for (auto* known : {&impl_->state.origins, &impl_->state.functionOrigins}) {
+            for (auto& [name, from] : *known) {
+                size_t found = text.find(name);
+                if (found == std::string::npos || (mangled && name.size() <= mangled->size())) continue;
+                at = found;
+                mangled = &name;
+                origin = &from;
+            }
         }
         if (!mangled) return text;
         std::string readable = origin->name + "<";

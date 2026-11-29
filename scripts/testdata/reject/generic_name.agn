@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+func wrong(comptime T type, a T) {
+    var x int = a
+}
+
+func main() {
+    wrong(string, "a")
+}
