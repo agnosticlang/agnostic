@@ -39,6 +39,11 @@ bool statementDiverges(const ast::Statement& stmt) {
         if (isTrue(n->condition)) return blockDiverges(n->thenBody);
         return n->elseBody && blockDiverges(n->thenBody) && blockDiverges(*n->elseBody);
     }
+    if (auto* n = std::get_if<ast::MatchStmt>(&stmt.node)) {
+        return (!n->elseBody || blockDiverges(*n->elseBody)) &&
+               std::all_of(n->arms.begin(), n->arms.end(),
+                           [](const ast::MatchArm& arm) { return blockDiverges(arm.body); });
+    }
     if (auto* n = std::get_if<ast::ForStmt>(&stmt.node)) {
         return (!n->condition || isTrue(*n->condition)) && !breaksLoop(n->body);
     }
