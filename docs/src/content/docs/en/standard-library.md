@@ -7,7 +7,7 @@ Every function in these modules is a compiler intrinsic: the body written in the
 
 ## result
 
-`stdlib/result/result.agn` declares `Result<T,E>` (`ok bool`, `value T`, `err E`) and `Option<T>` (`some bool`, `value T`). Unlike every other module here, these two generic structs are always in scope — no `import "result"` needed — and their fields are real data, not a compiler-generated body; the compiler parses this file directly and merges its declarations into every compiled program. See [Generic structs](/en/structs/#generic-structs) for how instantiation (`Result<int,string>`) and monomorphization work.
+`stdlib/result/result.agn` declares `Result<T,E>` (`ok bool`, `value T`, `err E`) and `Option<T>` (`some bool`, `value T`). Unlike every other module here, these two generic structs are always in scope: no `import "result"` is needed, and their fields are real data, not a compiler-generated body; the compiler parses this file directly and merges its declarations into every compiled program. See [Generic structs](/en/structs/#generic-structs) for how instantiation (`Result<int,string>`) and monomorphization work.
 
 ## stdio
 

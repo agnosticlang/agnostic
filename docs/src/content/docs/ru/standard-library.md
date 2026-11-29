@@ -7,7 +7,7 @@ description: result, stdio, math, string и os.
 
 ## result
 
-`stdlib/result/result.agn` объявляет `Result<T,E>` (`ok bool`, `value T`, `err E`) и `Option<T>` (`some bool`, `value T`). В отличие от всех остальных модулей здесь, эти две обобщённые структуры всегда в области видимости — `import "result"` не нужен, а их поля — настоящие данные, а не тело, генерируемое компилятором: компилятор парсит этот файл напрямую и вливает его объявления в каждую компилируемую программу. Как работает инстанцирование (`Result<int,string>`) и монолиформизация — см. [Обобщённые структуры](/ru/structs/#обобщённые-структуры-дженерики).
+`stdlib/result/result.agn` объявляет `Result<T,E>` (`ok bool`, `value T`, `err E`) и `Option<T>` (`some bool`, `value T`). В отличие от всех остальных модулей здесь, эти две обобщённые структуры всегда в области видимости: `import "result"` не нужен, а их поля это настоящие данные, а не тело, генерируемое компилятором: компилятор парсит этот файл напрямую и вливает его объявления в каждую компилируемую программу. Как работает инстанцирование (`Result<int,string>`) и мономорфизация, см. [Обобщённые структуры](/ru/structs/#обобщённые-структуры-дженерики).
 
 ## stdio
 
@@ -80,7 +80,7 @@ description: result, stdio, math, string и os.
 | `OpenRead` | `(path string) Option<int>` | value — файловый дескриптор; `some=false` при ошибке |
 | `OpenCreate` | `(path string) Option<int>` | создать/обрезать для записи; value — дескриптор, `some=false` при ошибке |
 | `Close` | `(fd int) int` | |
-| `ReadFd` | `(fd int, buffer mut []u8) Option<int>` | читает в `buffer`, как `stdio.ReadLine`; value — число прочитанных байт, `some=false` при ошибке |
+| `ReadFd` | `(fd int, buffer mut []u8) Option<int>` | читает в `buffer`, как `stdio.ReadLine`; value это число прочитанных байт, `some=false` при ошибке |
 | `WriteFd` | `(fd int, data string) Option<int>` | value — число записанных байт, `some=false` при ошибке |
 | `Exit` | `(code int)` | немедленно завершает процесс, не выполняя оставшийся код вызывающей функции |
 
