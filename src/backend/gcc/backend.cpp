@@ -230,6 +230,9 @@ struct GccBackend::Impl {
         } else if (curReturnType.kind == TypeKind::Struct || curReturnType.kind == TypeKind::Array) {
             auto* tmp = gcc_jit_function_new_local(curFn, loc, gccType(curReturnType), "unreachable_ret");
             endWithReturn(gcc_jit_lvalue_as_rvalue(tmp));
+        } else if (curReturnType.kind == TypeKind::String || curReturnType.kind == TypeKind::Ptr ||
+                   curReturnType.kind == TypeKind::Function) {
+            endWithReturn(gcc_jit_context_null(ctxt, gccType(curReturnType)));
         } else if (curReturnType.kind == TypeKind::F64) {
             endWithReturn(gcc_jit_context_new_rvalue_from_double(ctxt, doubleTy, 0.0));
         } else {
@@ -1314,20 +1317,27 @@ struct GccBackend::Impl {
             auto cond = genExpr(n->condition);
             auto* condVal = toCond(cond);
             auto* thenBB = gcc_jit_function_new_block(curFn, "then");
-            auto* endBB = gcc_jit_function_new_block(curFn, "endif");
-            gcc_jit_block* elseBB = n->elseBody ? gcc_jit_function_new_block(curFn, "else") : nullptr;
+            gcc_jit_block* endBB = nullptr;
+            auto jumpToEnd = [&]() {
+                if (blockTerminated) return;
+                if (!endBB) endBB = gcc_jit_function_new_block(curFn, "endif");
+                endWithJump(endBB);
+            };
+            gcc_jit_block* elseBB = nullptr;
+            if (n->elseBody) elseBB = gcc_jit_function_new_block(curFn, "else");
+            else endBB = gcc_jit_function_new_block(curFn, "endif");
             endWithConditional(condVal, thenBB, elseBB ? elseBB : endBB);
 
             switchBlock(thenBB);
             for (auto& s : n->thenBody) genStatement(s);
-            endWithJump(endBB);
+            jumpToEnd();
 
             if (elseBB) {
                 switchBlock(elseBB);
                 for (auto& s : *n->elseBody) genStatement(s);
-                endWithJump(endBB);
+                jumpToEnd();
             }
-            switchBlock(endBB);
+            if (endBB) switchBlock(endBB);
             return;
         }
         if (auto* n = std::get_if<ast::ForStmt>(&stmt.node)) {

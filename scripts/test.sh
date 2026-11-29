@@ -234,6 +234,8 @@ expect_llvm_run module_structs "scripts/testdata/modules/module_structs_test.agn
 expect_gcc_run module_structs "scripts/testdata/modules/module_structs_test.agn" "5"
 expect_llvm_run constants "scripts/testdata/modules/constants_test.agn" "$(printf '7\n42\n200\nagn\n7\n2\n10')"
 expect_gcc_run constants "scripts/testdata/modules/constants_test.agn" "$(printf '7\n42\n200\nagn\n7\n2\n10')"
+expect_llvm_run branch_returns "scripts/testdata/branch_returns_test.agn" "a"
+expect_gcc_run branch_returns "scripts/testdata/branch_returns_test.agn" "a"
 
 expect_freebsd_compile closures "examples/closures.agn"
 expect_freebsd_compile structs "examples/structs.agn"

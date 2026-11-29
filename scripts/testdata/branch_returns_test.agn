@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+func f(x bool) string {
+    if x {
+        return "a"
+    } else {
+        return "b"
+    }
+}
+
+func main() {
+    stdio.PrintlnStr(f(true))
+}
