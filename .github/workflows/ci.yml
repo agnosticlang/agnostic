@@ -18,7 +18,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build llvm-dev clang libgccjit-13-dev
+          sudo apt-get install -y cmake ninja-build llvm-dev clang libgccjit-13-dev libgit2-dev pkg-config
 
       - name: Build
         run: ./scripts/build.sh . build -G Ninja
@@ -36,7 +36,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build llvm-dev clang libgccjit-13-dev dpkg-dev
+          sudo apt-get install -y cmake ninja-build llvm-dev clang libgccjit-13-dev libgit2-dev pkg-config dpkg-dev
 
       - name: Build and package
         run: |
@@ -58,7 +58,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install build dependencies
-        run: dnf install -y cmake ninja-build llvm-devel clang gcc-c++ libgccjit-devel rpm-build git
+        run: dnf install -y cmake ninja-build llvm-devel clang gcc-c++ libgccjit-devel libgit2-devel pkgconf-pkg-config rpm-build git
 
       - name: Build and package
         run: |
@@ -80,7 +80,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install build dependencies
-        run: apk add --no-cache alpine-sdk cmake llvm-dev clang g++ libgccjit-dev sudo
+        run: apk add --no-cache alpine-sdk cmake llvm-dev clang g++ libgccjit-dev libgit2-dev pkgconf sudo
 
       - name: Build package
         run: |
@@ -107,7 +107,7 @@ jobs:
       - name: Install build dependencies
         run: |
           pacman -Syu --noconfirm
-          pacman -S --noconfirm base-devel cmake llvm clang libgccjit git
+          pacman -S --noconfirm base-devel cmake llvm clang libgccjit libgit2 git
 
       - name: Build package
         run: |
