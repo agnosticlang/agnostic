@@ -23,6 +23,8 @@ bool Type::operator==(const Type& other) const {
     switch (kind) {
         case TypeKind::Ptr: case TypeKind::Box: case TypeKind::Vec:
             return *pointee == *other.pointee;
+        case TypeKind::Map:
+            return *keyType == *other.keyType && *pointee == *other.pointee;
         case TypeKind::Array:
             return arraySize == other.arraySize && *elementType == *other.elementType;
         case TypeKind::Function: {
@@ -191,6 +193,7 @@ std::string Type::toString() const {
         case TypeKind::Ptr: return "*" + pointee->toString();
         case TypeKind::Box: return "Box<" + pointee->toString() + ">";
         case TypeKind::Vec: return "Vec<" + pointee->toString() + ">";
+        case TypeKind::Map: return "Map<" + keyType->toString() + "," + pointee->toString() + ">";
         case TypeKind::Array: return "[" + std::to_string(arraySize) + "]" + elementType->toString();
         case TypeKind::Struct: case TypeKind::Enum:
             return isSlice() ? "[]" + elementType->toString() : structName;

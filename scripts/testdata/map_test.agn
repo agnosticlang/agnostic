@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+enum Color {
+    Red, Green, Blue
+}
+
+enum Holder {
+    Table(Map<string, string>),
+    Nothing,
+}
+
+struct Item {
+    name string
+    count int
+}
+
+struct Registry {
+    items Map<string, Item>
+    tags Map<int, Vec<string>>
+}
+
+func (r mut Registry) add(name string, count int) {
+    r.items[clone(name)] = Item{name: clone(name), count: count}
+}
+
+func fill(m mut Map<string, int>) {
+    m["filled" ++ "!"] = 7
+}
+
+func take(m own Map<string, int>) -> int {
+    return m.len
+}
+
+func squares(n int) -> Map<int, int> {
+    var m Map<int, int>
+    var i int = 0
+    for i < n {
+        m[i] = i * i
+        i += 1
+    }
+    return m
+}
+
+func size(comptime T type, m Map<T, string>) -> int {
+    return m.len
+}
+
+func joined(m Map<string, int>) -> string {
+    var names Vec<string> = m.keys()
+    var out string = ""
+    var i int = 0
+    for i < names.len {
+        out ++= "$(names[i])=$(m[names[i]]);"
+        i += 1
+    }
+    return out
+}
+
+func words(n int) -> Vec<string> {
+    var out Vec<string>
+    var i int = 0
+    for i < n {
+        out.push("w" ++ "x")
+        i += 1
+    }
+    return out
+}
+
+func table(n int) -> Map<string, string> {
+    var m Map<string, string>
+    var i int = 0
+    for i < n {
+        m["k$(i)"] = "v" ++ "w"
+        i += 1
+    }
+    return m
+}
+
+func main() {
+    var ages Map<string, int>
+    stdio.Println(ages.len)
+    if !ages.has("anna") {
+        ages["anna"] = 30
+    }
+    ages["bob"] = 40
+    ages["anna"] += 1
+    ages["bob"] = 41
+    var key string = "carl"
+    ages[clone(key)] = 5
+    ages[clone(key)] = ages[key] * 10
+    stdio.PrintlnStr(joined(ages))
+    var old int = ages.remove("anna")
+    ages["anna"] = old + 1
+    fill(mut ages)
+    stdio.PrintlnStr(joined(ages))
+    var copy = clone(ages)
+    copy["dora"] = 1
+    copy["bob"] = 0
+    stdio.Println(ages.len * 1000 + copy.len * 100 + ages["bob"])
+    ages.clear()
+    stdio.Println(ages.len + ages.keys().len)
+    ages["again"] = 2
+    stdio.Println(take(own ages))
+
+    var many Map<int, int> = squares(5000)
+    var i int = 0
+    for i < 5000 {
+        if i % 3 != 0 {
+            many.remove(i)
+        }
+        i += 1
+    }
+    i = 5000
+    for i < 9000 {
+        many[i] = i
+        i += 1
+    }
+    var order Vec<int> = many.keys()
+    stdio.Println(many.len)
+    stdio.Println(order[0] + order[1] * 10 + order[order.len - 1] * 100)
+    stdio.Println(many[4998] + many[8999])
+
+    var window Map<int, string>
+    var n int = 0
+    for n < 20000 {
+        window[n] = "x" ++ "y"
+        if n >= 3 {
+            window.remove(n - 3)
+        }
+        n += 1
+    }
+    stdio.Println(window.len * 100000 + window.keys()[0])
+
+    var flags Map<bool, int>
+    flags[true] = 1
+    flags[false] = 2
+    var bytes Map<u8, string>
+    bytes[200] = "high"
+    bytes[7] = "low"
+    var colors Map<Color, int>
+    colors[Color.Blue] = 3
+    colors[Color.Red] = 4
+    stdio.PrintlnStr("$(flags[true]) $(flags[false]) $(bytes[200]) $(bytes[7]) $(colors[Color.Blue]) $(colors[Color.Red])")
+    stdio.Println(size(u8, bytes) + colors.len)
+
+    var registry Registry
+    registry.add("apple", 2)
+    registry.add("pear", 3)
+    registry.add("apple", 4)
+    registry.items["pear"].count += 10
+    registry.items["pear"].name = registry.items["pear"].name ++ "s"
+    registry.tags[1] = words(0)
+    registry.tags[1].push("red")
+    registry.tags[1].push("ripe" ++ "!")
+    var ka string = "apple"
+    var kp string = "pear"
+    stdio.PrintlnStr("$(registry.items.len) $(registry.items[ka].count) $(registry.items[kp].name):$(registry.items[kp].count) $(registry.tags[1][1])")
+    var apple Item = registry.items.remove("apple")
+    var pear Item = replace(mut registry.items["pear"], Item{name: "plum", count: 1})
+    stdio.PrintlnStr("$(apple.name) $(pear.name) $(registry.items[kp].name)")
+
+    var nested Map<string, Map<string, string>>
+    nested["a"] = table(2)
+    nested["a"]["k0"] = "z"
+    nested["a"]["k0"] ++= "z"
+    nested["b"] = table(3)
+    stdio.PrintlnStr(nested["a"]["k0"])
+    stdio.Println(nested["a"].len + nested["b"].len)
+
+    var held Holder = Holder.Table(table(4))
+    match held {
+        Holder.Table(m) {
+            stdio.Println(m.len)
+        }
+        Holder.Nothing {
+            stdio.Println(0)
+        }
+    }
+    var boxed Box<Map<string, string>> = box(table(2))
+    boxed.value["k9"] = "q"
+    stdio.Println(boxed.value.len + table(6).len)
+    stdio.PrintlnStr(table(3)["k2"])
+
+    var round int = 0
+    var checksum int = 0
+    for round < 20000 {
+        var local Map<string, Vec<string>>
+        var inner Vec<string>
+        inner.push("g" ++ "h")
+        local["a" ++ "b"] = inner
+        local["a" ++ "b"] = words(2)
+        local["c$(round % 7)"] = words(1)
+        local.remove("ab")
+        var t = table(round % 5)
+        var taken string = ""
+        if t.has("k1") {
+            taken = t.remove("k1")
+        }
+        var counts Map<string, int>
+        counts["n$(round)"] = round
+        var u = clone(counts)
+        var maps Vec<Map<string, string>>
+        maps.push(table(2))
+        maps.clear()
+        if taken == "vw" {
+            checksum += 2
+        }
+        checksum += u.keys().len + local.len + table(3).len
+        round += 1
+    }
+    stdio.Println(checksum)
+}

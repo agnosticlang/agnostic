@@ -191,6 +191,15 @@ struct VecOpExpr {
     std::unique_ptr<Expression> argument;
 };
 
+enum class MapOp { Length, Has, Set, Remove, Clear, Keys, Clone };
+
+struct MapOpExpr {
+    MapOp op;
+    std::unique_ptr<Expression> map;
+    std::unique_ptr<Expression> key;
+    std::unique_ptr<Expression> value;
+};
+
 struct ElementPtrExpr {
     std::unique_ptr<Expression> data;
     std::unique_ptr<Expression> index;
@@ -203,7 +212,7 @@ struct Expression {
         NumberExpr, FloatExpr, BoolExpr, StringExpr, TemplateStringExpr, IdentifierExpr,
         BinaryExpr, UnaryExpr, CallExpr, MethodCallExpr, ArrayAccessExpr,
         StringIndexExpr, AddressOfExpr, DerefExpr, FieldAccessExpr,
-        FunctionLiteralExpr, StructLiteralExpr, CastExpr, SliceExpr, MakeSliceExpr, ElementPtrExpr, ArgModeExpr, ReplaceExpr, SwapExpr, TempExpr, MoveExpr, BoxExpr, UnboxExpr, ArrayLiteralExpr, VecOpExpr> node;
+        FunctionLiteralExpr, StructLiteralExpr, CastExpr, SliceExpr, MakeSliceExpr, ElementPtrExpr, ArgModeExpr, ReplaceExpr, SwapExpr, TempExpr, MoveExpr, BoxExpr, UnboxExpr, ArrayLiteralExpr, VecOpExpr, MapOpExpr> node;
 };
 
 struct FieldInit {
@@ -234,6 +243,7 @@ struct ArrayAssignmentStmt {
     Expression object;
     Expression index;
     Expression value;
+    bool compound = false;
 };
 
 struct PointerAssignmentStmt { Expression target; Expression value; };

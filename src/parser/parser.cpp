@@ -591,6 +591,7 @@ static bool canRepeat(const ast::Expression& target) {
     if (auto* element = std::get_if<ast::ArrayAccessExpr>(&target.node)) {
         if (!canRepeat(*element->object)) return false;
         return std::get_if<ast::NumberExpr>(&element->index->node) ||
+               std::get_if<ast::StringExpr>(&element->index->node) ||
                std::get_if<ast::IdentifierExpr>(&element->index->node);
     }
     return false;
@@ -605,7 +606,7 @@ ast::Statement Parser::parseSimpleStatement() {
         const Token operatorToken = current();
         if (!canRepeat(target)) {
             errorAt(operatorToken, "the left side of a compound assignment must be a variable, a field, or an "
-                                   "element indexed by a variable or a number");
+                                   "element indexed by a variable, a number, or a string literal");
         }
         advance();
         advance();
@@ -616,7 +617,9 @@ ast::Statement Parser::parseSimpleStatement() {
         ast::Expression previous = parseExpression();
         position_ = end;
         ast::Expression value{ast::BinaryExpr{*op, box(std::move(previous)), box(std::move(operand))}};
-        return assignment(std::move(target), std::move(value), operatorToken);
+        ast::Statement statement = assignment(std::move(target), std::move(value), operatorToken);
+        if (auto* element = std::get_if<ast::ArrayAssignmentStmt>(&statement.node)) element->compound = true;
+        return statement;
     }
 
     if (current().kind != TokenKind::Assign) return ast::Statement{ast::ExpressionStmt{std::move(target)}};

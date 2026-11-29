@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+func drop(m mut Map<int, Map<int, int>>) -> int {
+    m.clear()
+    return 0
+}
+
+func main() {
+    var m Map<int, Map<int, int>>
+    m[1][m.len + drop(mut m)] = 2
+}

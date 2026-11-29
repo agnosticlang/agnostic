@@ -107,7 +107,7 @@ struct Codegen::Impl {
             case TypeKind::String: return ptrTy;
             case TypeKind::Ptr: return ptrTy;
             case TypeKind::Function: return ptrTy;
-            case TypeKind::Box: case TypeKind::Vec: return ptrTy;
+            case TypeKind::Box: case TypeKind::Vec: case TypeKind::Map: return ptrTy;
             case TypeKind::Struct: {
                 auto it = structTypes.find(t.structName);
                 return it != structTypes.end() ? static_cast<llvm::Type*>(it->second)
@@ -295,7 +295,7 @@ struct Codegen::Impl {
 
     bool needsDrop(const Type& type) {
         if (type.kind == TypeKind::String || type.kind == TypeKind::Function || type.kind == TypeKind::Box ||
-            type.kind == TypeKind::Vec) {
+            type.kind == TypeKind::Vec || type.kind == TypeKind::Map) {
             return true;
         }
         if (type.kind == TypeKind::Array) return needsDrop(*type.elementType);
@@ -353,6 +353,33 @@ struct Codegen::Impl {
                 builder.SetInsertPoint(endBB);
             }
             callRuntime("agn_rt_free", {ptrTy}, {vec});
+        } else if (type.kind == TypeKind::Map) {
+            auto* map = builder.CreateLoad(ptrTy, value);
+            if (needsDrop(*type.pointee)) {
+                auto* counter = entryAlloca(i64Ty, "i");
+                builder.CreateStore(llvm::ConstantInt::get(i64Ty, 0), counter);
+                auto* condBB = llvm::BasicBlock::Create(ctx, "cond", fn);
+                auto* bodyBB = llvm::BasicBlock::Create(ctx, "body", fn);
+                auto* liveBB = llvm::BasicBlock::Create(ctx, "live", fn);
+                auto* nextBB = llvm::BasicBlock::Create(ctx, "next", fn);
+                auto* endBB = llvm::BasicBlock::Create(ctx, "end", fn);
+                builder.CreateBr(condBB);
+                builder.SetInsertPoint(condBB);
+                auto* index = builder.CreateLoad(i64Ty, counter);
+                auto* used = callRtValue("agn_rt_map_used", i64Ty, {ptrTy}, {map});
+                builder.CreateCondBr(builder.CreateICmpSLT(index, used), bodyBB, endBB);
+                builder.SetInsertPoint(bodyBB);
+                auto* slot = callRtValue("agn_rt_map_slot", ptrTy, {ptrTy, i64Ty}, {map, index});
+                builder.CreateCondBr(builder.CreateIsNull(slot), nextBB, liveBB);
+                builder.SetInsertPoint(liveBB);
+                emitDrop(slot, *type.pointee);
+                builder.CreateBr(nextBB);
+                builder.SetInsertPoint(nextBB);
+                builder.CreateStore(builder.CreateAdd(index, llvm::ConstantInt::get(i64Ty, 1)), counter);
+                builder.CreateBr(condBB);
+                builder.SetInsertPoint(endBB);
+            }
+            callRuntime("agn_rt_map_free", {ptrTy, i64Ty}, {map, keyKind(*type.keyType)});
         } else if (type.kind == TypeKind::Box) {
             auto* box = builder.CreateLoad(ptrTy, value);
             auto* fullBB = llvm::BasicBlock::Create(ctx, "full", fn);
@@ -556,6 +583,75 @@ struct Codegen::Impl {
         auto* removed = entryAlloca(llvmType(element), "removed");
         callRuntime("agn_rt_vec_remove", {ptrTy, i64Ty, ptrTy, i64Ty},
                     {vec, toI64(*argument), removed, elementSize(element)});
+        return TypedValue{builder.CreateLoad(llvmType(element), removed), element};
+    }
+
+    llvm::Value* keyKind(const Type& key) {
+        return llvm::ConstantInt::get(i64Ty, key.kind == TypeKind::String ? 0 : typeSize(key));
+    }
+
+    llvm::Value* mapKey(ast::Expression& expr, const Type& type) {
+        auto* value = coerceValue(genExpr(expr), type);
+        auto* slot = entryAlloca(llvmType(type), "key");
+        builder.CreateStore(value, slot);
+        return slot;
+    }
+
+    llvm::Value* mapElement(llvm::Value* place, ast::Expression& key, const Type& map) {
+        auto* slot = mapKey(key, *map.keyType);
+        auto* loaded = builder.CreateLoad(ptrTy, place);
+        return callRtValue("agn_rt_map_at", ptrTy, {ptrTy, ptrTy, i64Ty}, {loaded, slot, keyKind(*map.keyType)});
+    }
+
+    TypedValue genMapOp(ast::MapOpExpr& expr) {
+        TypedValue nothing{llvm::ConstantInt::get(i64Ty, 0), Type{TypeKind::Void}};
+        if (expr.op == ast::MapOp::Length || expr.op == ast::MapOp::Clone || expr.op == ast::MapOp::Keys) {
+            auto source = genExpr(*expr.map);
+            if (expr.op == ast::MapOp::Length) {
+                auto* length = callRtValue("agn_rt_map_length", i64Ty, {ptrTy}, {source.value});
+                return TypedValue{length, Type{TypeKind::I64}};
+            }
+            Type result = source.type;
+            const char* function = "agn_rt_map_clone";
+            if (expr.op == ast::MapOp::Keys) {
+                result = Type{TypeKind::Vec};
+                result.pointee = source.type.keyType;
+                function = "agn_rt_map_keys";
+            }
+            auto* made = callRtValue(function, ptrTy, {ptrTy, i64Ty}, {source.value, keyKind(*source.type.keyType)});
+            return TypedValue{made, result};
+        }
+        if (expr.op == ast::MapOp::Has) {
+            auto source = genExpr(*expr.map);
+            auto* slot = mapKey(*expr.key, *source.type.keyType);
+            auto* found = callRtValue("agn_rt_map_has", i64Ty, {ptrTy, ptrTy, i64Ty},
+                                      {source.value, slot, keyKind(*source.type.keyType)});
+            return TypedValue{builder.CreateICmpNE(found, llvm::ConstantInt::get(i64Ty, 0)), Type{TypeKind::Bool}};
+        }
+        std::optional<TypedValue> value;
+        if (expr.value) value = genExpr(*expr.value);
+        auto place = genAddress(*expr.map);
+        Type mapType = *place.type.pointee;
+        Type element = *mapType.pointee;
+        if (expr.op == ast::MapOp::Clear) {
+            emitDrop(place.value, mapType);
+            builder.CreateStore(llvm::Constant::getNullValue(ptrTy), place.value);
+            return nothing;
+        }
+        if (expr.op == ast::MapOp::Set) {
+            auto* stored = coerceValue(*value, element);
+            auto* key = mapKey(*expr.key, *mapType.keyType);
+            auto* slot = callRtValue("agn_rt_map_insert", ptrTy, {ptrTy, ptrTy, i64Ty, i64Ty},
+                                     {place.value, key, keyKind(*mapType.keyType), elementSize(element)});
+            emitDrop(slot, element);
+            builder.CreateStore(stored, slot);
+            return nothing;
+        }
+        auto* key = mapKey(*expr.key, *mapType.keyType);
+        auto* map = builder.CreateLoad(ptrTy, place.value);
+        auto* removed = entryAlloca(llvmType(element), "removed");
+        callRuntime("agn_rt_map_remove", {ptrTy, ptrTy, i64Ty, ptrTy},
+                    {map, key, keyKind(*mapType.keyType), removed});
         return TypedValue{builder.CreateLoad(llvmType(element), removed), element};
     }
 
@@ -1196,6 +1292,9 @@ struct Codegen::Impl {
                 auto* vec = builder.CreateLoad(ptrTy, array.value);
                 return pointerTo(vecElement(vec, position, *arrayType.pointee), *arrayType.pointee);
             }
+            if (arrayType.kind == TypeKind::Map) {
+                return pointerTo(mapElement(array.value, *access->index, arrayType), *arrayType.pointee);
+            }
             auto* index = checkedIndex(genExpr(*access->index), arrayType.arraySize);
             auto* element = builder.CreateGEP(llvmType(arrayType), array.value,
                                               {llvm::ConstantInt::get(i64Ty, 0), index});
@@ -1298,6 +1397,7 @@ struct Codegen::Impl {
     TypedValue genExpr(ast::Expression& expr) {
         if (auto* n = std::get_if<ast::BoxExpr>(&expr.node)) return genBox(*n);
         if (auto* n = std::get_if<ast::VecOpExpr>(&expr.node)) return genVecOp(*n);
+        if (auto* n = std::get_if<ast::MapOpExpr>(&expr.node)) return genMapOp(*n);
         if (auto* n = std::get_if<ast::UnboxExpr>(&expr.node)) return genUnbox(*n);
         if (auto* n = std::get_if<ast::TempExpr>(&expr.node)) return genTemp(*n);
         if (auto* n = std::get_if<ast::MoveExpr>(&expr.node)) return genMove(*n);

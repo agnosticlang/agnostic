@@ -18,7 +18,7 @@
 
 namespace agn::parser {
 
-enum class TypeKind { I64, I32, I8, U64, U32, U8, F64, Bool, String, Ptr, Box, Vec, Array, Function, Struct, Enum, Void, Unknown };
+enum class TypeKind { I64, I32, I8, U64, U32, U8, F64, Bool, String, Ptr, Box, Vec, Map, Array, Function, Struct, Enum, Void, Unknown };
 
 struct Type {
     Type() = default;
@@ -27,6 +27,7 @@ struct Type {
     TypeKind kind = TypeKind::Unknown;
     std::shared_ptr<Type> pointee;
     std::shared_ptr<Type> elementType;
+    std::shared_ptr<Type> keyType;
     size_t arraySize = 0;
     std::vector<Type> paramTypes;
     std::shared_ptr<Type> returnType;
@@ -152,9 +153,12 @@ private:
     size_t copiedElements(const Type& type) const;
     void checkCopySize(const Type& type);
     Type checkVecMethod(ast::Expression& expr, std::unique_ptr<ast::Expression> vec, const Type& type);
+    Type checkMapMethod(ast::Expression& expr, std::unique_ptr<ast::Expression> map, const Type& type);
+    void checkMapKey(ast::Expression& key, const Type& given, const Type& expected);
+    void checkMapKeyTypes(const Type& type, const std::string& context);
     void checkIndexKeepsContainer(const ast::Expression& container, const ast::Expression& index, bool holdsValue);
     void checkSwapKeepsPlaces(const ast::Expression& first, const ast::Expression& second);
-    Type checkIndex(ast::Expression& expr);
+    Type checkIndex(ast::Expression& expr, Type* container = nullptr);
     void checkElementAssignment(ast::Statement& stmt);
     Type checkArrayLiteral(ast::ArrayLiteralExpr& literal);
     Type checkSlice(ast::Expression& expr);

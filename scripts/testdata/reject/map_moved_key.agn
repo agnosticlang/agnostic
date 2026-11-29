@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+func main() {
+    var m Map<string, int>
+    var k string = "a"
+    m[k] = 1
+    stdio.PrintlnStr(k)
+}

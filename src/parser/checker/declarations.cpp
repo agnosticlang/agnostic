@@ -54,6 +54,18 @@ Type TypeChecker::parseTypeStr(const std::string& s, size_t& pos, std::vector<st
         if (pos < s.size() && s[pos] == '>') pos++;
         return t;
     }
+    if (s.compare(pos, 4, "Map<") == 0) {
+        Type t{TypeKind::Map};
+        pos += 4;
+        t.keyType = std::make_shared<Type>(parseTypeStr(s, pos, unresolved));
+        bool hasValue = pos < s.size() && s[pos] == ',';
+        if (hasValue) pos++;
+        t.pointee = std::make_shared<Type>(hasValue ? parseTypeStr(s, pos, unresolved) : Type{TypeKind::Unknown});
+        bool closed = pos < s.size() && s[pos] == '>';
+        if (closed) pos++;
+        if (!hasValue || !closed) addError("a Map takes two types, as in Map<string, int>");
+        return t;
+    }
     if (s.compare(pos, 5, "func(") == 0) {
         pos += 5;
         std::vector<Type> params;
@@ -92,7 +104,24 @@ Type TypeChecker::resolveDeclaredType(const std::string& text, const std::string
     for (auto& name : unresolved) {
         addError("unknown type '" + name + "' " + context + didYouMean(name, typeNames()));
     }
+    checkMapKeyTypes(t, context);
     return t;
+}
+
+void TypeChecker::checkMapKeyTypes(const Type& type, const std::string& context) {
+    if (type.kind == TypeKind::Map) {
+        const Type& key = *type.keyType;
+        bool plainEnum = key.kind == TypeKind::Enum && !dataEnums_.count(key.structName);
+        if (!plainEnum && !key.isInteger() && key.kind != TypeKind::Bool && key.kind != TypeKind::String &&
+            key.kind != TypeKind::Unknown) {
+            addError("a Map key must be an integer, a bool, a string, or an enum without data, not " +
+                     key.toString() + " " + context);
+        }
+    }
+    if (type.pointee) checkMapKeyTypes(*type.pointee, context);
+    if (type.elementType) checkMapKeyTypes(*type.elementType, context);
+    if (type.returnType) checkMapKeyTypes(*type.returnType, context);
+    for (auto& param : type.paramTypes) checkMapKeyTypes(param, context);
 }
 
 static bool containsSlice(const Type& type) {

@@ -103,6 +103,12 @@ void collectExclusive(const ast::Expression& expr, std::vector<Path>& out) {
         if (modifies) add(pathOf(*n->vec));
         visit(*n->vec);
         if (n->argument) visit(*n->argument);
+    } else if (auto* n = std::get_if<ast::MapOpExpr>(&node)) {
+        bool modifies = n->op == ast::MapOp::Set || n->op == ast::MapOp::Remove || n->op == ast::MapOp::Clear;
+        if (modifies) add(pathOf(*n->map));
+        visit(*n->map);
+        if (n->key) visit(*n->key);
+        if (n->value) visit(*n->value);
     } else if (auto* n = std::get_if<ast::BoxExpr>(&node)) {
         visit(*n->value);
     } else if (auto* n = std::get_if<ast::UnboxExpr>(&node)) {
@@ -214,6 +220,7 @@ void TypeChecker::checkExclusivity(const std::vector<CallAccess>& arguments) {
         if (!arguments[i].expr) continue;
         const ast::Expression& value = unwrapped(*arguments[i].expr);
         bool nested = std::get_if<ast::CallExpr>(&value.node) || std::get_if<ast::MethodCallExpr>(&value.node) || std::get_if<ast::VecOpExpr>(&value.node) ||
+                      std::get_if<ast::MapOpExpr>(&value.node) ||
                       std::get_if<ast::BinaryExpr>(&value.node) || std::get_if<ast::StructLiteralExpr>(&value.node) ||
                       std::get_if<ast::TemplateStringExpr>(&value.node);
         if (!nested) continue;

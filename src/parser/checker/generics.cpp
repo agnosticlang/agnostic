@@ -34,6 +34,14 @@ void TypeChecker::inferTypes(const std::string& pattern, const Type& actual, con
         inferTypes(pattern.substr(4, pattern.size() - 5), *actual.pointee, params, bindings);
         return;
     }
+    if (pattern.rfind("Map<", 0) == 0 && actual.kind == TypeKind::Map) {
+        auto parts = splitTypeList(pattern, 4, '>');
+        if (parts.items.size() == 2) {
+            inferTypes(parts.items[0], *actual.keyType, params, bindings);
+            inferTypes(parts.items[1], *actual.pointee, params, bindings);
+        }
+        return;
+    }
     size_t angle = pattern.find('<');
     if (angle != std::string::npos) {
         if (actual.kind != TypeKind::Struct) return;

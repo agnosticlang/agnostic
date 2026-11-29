@@ -211,7 +211,8 @@ void TypeChecker::checkElementAssignment(ast::Statement& stmt) {
     consume(assignment.value, valueType);
     ast::Expression element{ast::ArrayAccessExpr{boxed(std::move(assignment.object)),
                                                  boxed(std::move(assignment.index))}};
-    Type elementType = checkIndex(element);
+    Type container;
+    Type elementType = checkIndex(element, &container);
     ast::Expression value = std::move(assignment.value);
     if (std::get_if<ast::StringIndexExpr>(&element.node)) {
         addError("strings cannot be modified, build a new string with '++'");
@@ -227,6 +228,14 @@ void TypeChecker::checkElementAssignment(ast::Statement& stmt) {
     if (!assignable(value, valueType, elementType)) {
         addError("type mismatch in element assignment: expected " + elementType.toString() + ", got " +
                   valueType.toString() + conversionHint(value, valueType, elementType));
+    }
+    if (container.kind == TypeKind::Map && !assignment.compound) {
+        auto& access = std::get<ast::ArrayAccessExpr>(element.node);
+        consume(*access.index, *container.keyType);
+        ast::MapOpExpr set{ast::MapOp::Set, std::move(access.object), std::move(access.index),
+                           boxed(std::move(value))};
+        stmt.node = ast::ExpressionStmt{ast::Expression{std::move(set)}};
+        return;
     }
     ast::Expression target;
     if (auto* deref = std::get_if<ast::DerefExpr>(&element.node)) {

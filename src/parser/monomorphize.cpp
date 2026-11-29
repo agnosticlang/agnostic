@@ -272,7 +272,7 @@ ast::Statement cloneStmt(const ast::Statement& s) {
                 out.node = std::move(copy);
             } else if constexpr (std::is_same_v<T, ast::ArrayAssignmentStmt>) {
                 out.node = ast::ArrayAssignmentStmt{cloneExpr(node.object), cloneExpr(node.index),
-                                                    cloneExpr(node.value)};
+                                                    cloneExpr(node.value), node.compound};
             } else if constexpr (std::is_same_v<T, ast::PointerAssignmentStmt>) {
                 ast::PointerAssignmentStmt copy;
                 copy.target = cloneExpr(node.target);
@@ -484,9 +484,14 @@ std::string rewriteOne(const std::string& s, size_t& pos, MonoState& st, const S
     while (pos < s.size() && (isIdentChar(s[pos]) || s[pos] == '.')) pos++;
     std::string name = s.substr(start, pos - start);
 
-    if ((name == "Box" || name == "Vec") && !st.templates.count(name) && pos < s.size() && s[pos] == '<') {
+    if ((name == "Box" || name == "Vec" || name == "Map") && !st.templates.count(name) && pos < s.size() &&
+        s[pos] == '<') {
         pos++;
         std::string inner = rewriteOne(s, pos, st, subst);
+        while (pos < s.size() && s[pos] == ',') {
+            pos++;
+            inner += "," + rewriteOne(s, pos, st, subst);
+        }
         if (pos < s.size() && s[pos] == '>') pos++;
         return name + "<" + inner + ">";
     }

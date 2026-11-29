@@ -8,7 +8,7 @@ namespace agn::parser {
 
 bool TypeChecker::isCopyType(const Type& type) const {
     if (type.kind == TypeKind::String || type.kind == TypeKind::Function || type.kind == TypeKind::Box ||
-        type.kind == TypeKind::Vec) {
+        type.kind == TypeKind::Vec || type.kind == TypeKind::Map) {
         return false;
     }
     if (type.kind == TypeKind::Array) return isCopyType(*type.elementType);
@@ -224,6 +224,11 @@ Type TypeChecker::lowerClone(ast::Expression& expr, const Type& type) {
     if (type.kind == TypeKind::Vec && isCopyType(*type.pointee)) {
         auto vec = std::make_unique<ast::Expression>(std::move(call.args[0]));
         expr.node = ast::VecOpExpr{ast::VecOp::Clone, std::move(vec), nullptr};
+        return type;
+    }
+    if (type.kind == TypeKind::Map && isCopyType(*type.pointee)) {
+        auto map = std::make_unique<ast::Expression>(std::move(call.args[0]));
+        expr.node = ast::MapOpExpr{ast::MapOp::Clone, std::move(map), nullptr, nullptr};
         return type;
     }
     auto* source = std::get_if<ast::IdentifierExpr>(&call.args[0].node);

@@ -119,7 +119,7 @@ struct GccBackend::Impl {
             case TypeKind::String: return ptrTy;
             case TypeKind::Ptr: return ptrTy;
             case TypeKind::Function: return ptrTy;
-            case TypeKind::Box: case TypeKind::Vec: return ptrTy;
+            case TypeKind::Box: case TypeKind::Vec: case TypeKind::Map: return ptrTy;
             case TypeKind::Struct: {
                 auto it = structTypes.find(t.structName);
                 return it != structTypes.end() ? gcc_jit_struct_as_type(it->second) : i64Ty;
@@ -203,7 +203,7 @@ struct GccBackend::Impl {
 
     bool needsDrop(const Type& type) {
         if (type.kind == TypeKind::String || type.kind == TypeKind::Function || type.kind == TypeKind::Box ||
-            type.kind == TypeKind::Vec) {
+            type.kind == TypeKind::Vec || type.kind == TypeKind::Map) {
             return true;
         }
         if (type.kind == TypeKind::Array) return needsDrop(*type.elementType);
@@ -284,6 +284,36 @@ struct GccBackend::Impl {
                     switchBlock(endBB);
                 }
                 callRt("agn_rt_free", voidTy, {ptrTy}, {vec});
+            } else if (type.kind == TypeKind::Map) {
+                auto* map = materialize(loadFrom(value, ptrTy), ptrTy);
+                if (needsDrop(*type.pointee)) {
+                    auto* counter = gcc_jit_function_new_local(curFn, loc, i64Ty, "i");
+                    gcc_jit_block_add_assignment(curBlock, loc, counter, constI64(0));
+                    auto* condBB = gcc_jit_function_new_block(curFn, "cond");
+                    auto* bodyBB = gcc_jit_function_new_block(curFn, "body");
+                    auto* liveBB = gcc_jit_function_new_block(curFn, "live");
+                    auto* nextBB = gcc_jit_function_new_block(curFn, "next");
+                    auto* endBB = gcc_jit_function_new_block(curFn, "end");
+                    endWithJump(condBB);
+                    switchBlock(condBB);
+                    auto* used = materialize(callRt("agn_rt_map_used", i64Ty, {ptrTy}, {map}), i64Ty);
+                    auto* more = gcc_jit_context_new_comparison(ctxt, loc, GCC_JIT_COMPARISON_LT,
+                                                                gcc_jit_lvalue_as_rvalue(counter), used);
+                    endWithConditional(more, bodyBB, endBB);
+                    switchBlock(bodyBB);
+                    auto* slot = materialize(
+                        callRt("agn_rt_map_slot", ptrTy, {ptrTy, i64Ty}, {map, gcc_jit_lvalue_as_rvalue(counter)}),
+                        ptrTy);
+                    endWithConditional(isNull(slot), nextBB, liveBB);
+                    switchBlock(liveBB);
+                    emitDrop(slot, *type.pointee);
+                    endWithJump(nextBB);
+                    switchBlock(nextBB);
+                    gcc_jit_block_add_assignment_op(curBlock, loc, counter, GCC_JIT_BINARY_OP_PLUS, constI64(1));
+                    endWithJump(condBB);
+                    switchBlock(endBB);
+                }
+                callRt("agn_rt_map_free", voidTy, {ptrTy, i64Ty}, {map, keyKind(*type.keyType)});
             } else if (type.kind == TypeKind::Box) {
                 auto* box = materialize(loadFrom(value, ptrTy), ptrTy);
                 auto* fullBB = gcc_jit_function_new_block(curFn, "full");
@@ -513,6 +543,91 @@ struct GccBackend::Impl {
         auto* removedAddress = bitcast(gcc_jit_lvalue_get_address(removed, loc), ptrTy);
         callRt("agn_rt_vec_remove", voidTy, {ptrTy, i64Ty, ptrTy, i64Ty},
                {vec, index, removedAddress, elementSize(element)});
+        return TypedValue{gcc_jit_lvalue_as_rvalue(removed), element};
+    }
+
+    gcc_jit_rvalue* keyKind(const Type& key) {
+        return constI64(key.kind == TypeKind::String ? 0 : long(typeSize(key)));
+    }
+
+    gcc_jit_rvalue* mapKey(ast::Expression& expr, const Type& type) {
+        auto value = genExpr(expr);
+        std::string name = "key" + std::to_string(tempCounter++);
+        auto* slot = gcc_jit_function_new_local(curFn, loc, gccType(type), name.c_str());
+        gcc_jit_block_add_assignment(curBlock, loc, slot, coerceValue(value, type));
+        return bitcast(gcc_jit_lvalue_get_address(slot, loc), ptrTy);
+    }
+
+    gcc_jit_rvalue* mapElement(gcc_jit_rvalue* place, ast::Expression& key, const Type& map) {
+        auto* slot = mapKey(key, *map.keyType);
+        auto* loaded = materialize(loadFrom(place, ptrTy), ptrTy);
+        auto* address = callRt("agn_rt_map_at", ptrTy, {ptrTy, ptrTy, i64Ty}, {loaded, slot, keyKind(*map.keyType)});
+        return materialize(address, ptrTy);
+    }
+
+    TypedValue genMapOp(ast::MapOpExpr& expr) {
+        TypedValue nothing{constI64(0), Type{TypeKind::Void}};
+        if (expr.op == ast::MapOp::Length || expr.op == ast::MapOp::Clone || expr.op == ast::MapOp::Keys) {
+            auto source = genExpr(*expr.map);
+            auto* map = materialize(bitcast(source.value, ptrTy), ptrTy);
+            if (expr.op == ast::MapOp::Length) {
+                auto* length = callRt("agn_rt_map_length", i64Ty, {ptrTy}, {map});
+                return TypedValue{materialize(length, i64Ty), Type{TypeKind::I64}};
+            }
+            Type result = source.type;
+            const char* function = "agn_rt_map_clone";
+            if (expr.op == ast::MapOp::Keys) {
+                result = Type{TypeKind::Vec};
+                result.pointee = source.type.keyType;
+                function = "agn_rt_map_keys";
+            }
+            auto* made = callRt(function, ptrTy, {ptrTy, i64Ty}, {map, keyKind(*source.type.keyType)});
+            return TypedValue{materialize(made, ptrTy), result};
+        }
+        if (expr.op == ast::MapOp::Has) {
+            auto source = genExpr(*expr.map);
+            auto* map = materialize(bitcast(source.value, ptrTy), ptrTy);
+            auto* slot = mapKey(*expr.key, *source.type.keyType);
+            auto* found = materialize(callRt("agn_rt_map_has", i64Ty, {ptrTy, ptrTy, i64Ty},
+                                             {map, slot, keyKind(*source.type.keyType)}),
+                                      i64Ty);
+            auto* present = gcc_jit_context_new_comparison(ctxt, loc, GCC_JIT_COMPARISON_NE, found, constI64(0));
+            return TypedValue{materialize(present, boolTy), Type{TypeKind::Bool}};
+        }
+        std::optional<TypedValue> value;
+        if (expr.value) {
+            auto given = genExpr(*expr.value);
+            value = TypedValue{materialize(given.value, gcc_jit_rvalue_get_type(given.value)), given.type};
+        }
+        auto place = genAddress(*expr.map);
+        auto* address = materialize(bitcast(place.value, ptrTy), ptrTy);
+        Type mapType = *place.type.pointee;
+        Type element = *mapType.pointee;
+        if (expr.op == ast::MapOp::Clear) {
+            emitDrop(address, mapType);
+            auto* typed = bitcast(address, gcc_jit_type_get_pointer(ptrTy));
+            gcc_jit_block_add_assignment(curBlock, loc, gcc_jit_rvalue_dereference(typed, loc),
+                                         gcc_jit_context_null(ctxt, ptrTy));
+            return nothing;
+        }
+        if (expr.op == ast::MapOp::Set) {
+            auto* stored = materialize(coerceValue(*value, element), gccType(element));
+            auto* key = mapKey(*expr.key, *mapType.keyType);
+            auto* slot = materialize(callRt("agn_rt_map_insert", ptrTy, {ptrTy, ptrTy, i64Ty, i64Ty},
+                                            {address, key, keyKind(*mapType.keyType), elementSize(element)}),
+                                     ptrTy);
+            emitDrop(slot, element);
+            auto* typed = bitcast(slot, gcc_jit_type_get_pointer(gccType(element)));
+            gcc_jit_block_add_assignment(curBlock, loc, gcc_jit_rvalue_dereference(typed, loc), stored);
+            return nothing;
+        }
+        auto* key = mapKey(*expr.key, *mapType.keyType);
+        auto* map = materialize(loadFrom(address, ptrTy), ptrTy);
+        std::string name = "removed" + std::to_string(tempCounter++);
+        auto* removed = gcc_jit_function_new_local(curFn, loc, gccType(element), name.c_str());
+        auto* removedAddress = bitcast(gcc_jit_lvalue_get_address(removed, loc), ptrTy);
+        callRt("agn_rt_map_remove", voidTy, {ptrTy, ptrTy, i64Ty, ptrTy},
+               {map, key, keyKind(*mapType.keyType), removedAddress});
         return TypedValue{gcc_jit_lvalue_as_rvalue(removed), element};
     }
 
@@ -1353,6 +1468,10 @@ struct GccBackend::Impl {
                 auto* vec = materialize(loadFrom(place, ptrTy), ptrTy);
                 return pointerTo(vecElement(vec, position, *arrayType.pointee), *arrayType.pointee);
             }
+            if (arrayType.kind == TypeKind::Map) {
+                auto* place = materialize(bitcast(array.value, ptrTy), ptrTy);
+                return pointerTo(mapElement(place, *access->index, arrayType), *arrayType.pointee);
+            }
             auto* typed = bitcast(array.value, gcc_jit_type_get_pointer(gccType(arrayType)));
             auto* base = materialize(typed, gcc_jit_type_get_pointer(gccType(arrayType)));
             auto* index = checkedIndex(genExpr(*access->index), arrayType.arraySize);
@@ -1481,6 +1600,7 @@ struct GccBackend::Impl {
     TypedValue genExpr(ast::Expression& expr) {
         if (auto* n = std::get_if<ast::BoxExpr>(&expr.node)) return genBox(*n);
         if (auto* n = std::get_if<ast::VecOpExpr>(&expr.node)) return genVecOp(*n);
+        if (auto* n = std::get_if<ast::MapOpExpr>(&expr.node)) return genMapOp(*n);
         if (auto* n = std::get_if<ast::UnboxExpr>(&expr.node)) return genUnbox(*n);
         if (auto* n = std::get_if<ast::TempExpr>(&expr.node)) return genTemp(*n);
         if (auto* n = std::get_if<ast::MoveExpr>(&expr.node)) return genMove(*n);

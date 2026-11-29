@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+enum E {
+    A(string),
+    B,
+}
+
+func main() {
+    var m Map<int, E>
+    m[1] = E.A("x" ++ "y")
+    match m[1] {
+        E.A(s) {
+            m.clear()
+            stdio.PrintlnStr(s)
+        }
+        E.B {
+        }
+    }
+}

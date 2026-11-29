@@ -62,6 +62,11 @@ static bool createsVecValue(const ast::Expression& expr) {
     return op && (op->op == ast::VecOp::Pop || op->op == ast::VecOp::Remove || op->op == ast::VecOp::Clone);
 }
 
+static bool createsMapValue(const ast::Expression& expr) {
+    auto* op = std::get_if<ast::MapOpExpr>(&expr.node);
+    return op && (op->op == ast::MapOp::Remove || op->op == ast::MapOp::Keys || op->op == ast::MapOp::Clone);
+}
+
 bool TypeChecker::createsOwnedValue(const ast::Expression& expr) {
     if (auto* ident = std::get_if<ast::IdentifierExpr>(&expr.node)) {
         return !lookupVar(ident->name) && functions_.count(ident->name);
@@ -70,7 +75,8 @@ bool TypeChecker::createsOwnedValue(const ast::Expression& expr) {
            std::get_if<ast::BinaryExpr>(&expr.node) || std::get_if<ast::TemplateStringExpr>(&expr.node) ||
            std::get_if<ast::FunctionLiteralExpr>(&expr.node) || std::get_if<ast::StructLiteralExpr>(&expr.node) ||
            std::get_if<ast::ReplaceExpr>(&expr.node) || std::get_if<ast::BoxExpr>(&expr.node) ||
-           std::get_if<ast::ArrayLiteralExpr>(&expr.node) || createsVecValue(expr);
+           std::get_if<ast::ArrayLiteralExpr>(&expr.node) || createsVecValue(expr) ||
+           createsMapValue(expr);
 }
 
 Type TypeChecker::checkExpression(ast::Expression& expr) {
@@ -243,6 +249,15 @@ Type TypeChecker::checkFieldAccess(ast::Expression& expr) {
         auto box = std::move(n->object);
         expr.node = ast::UnboxExpr{std::move(box), testEmpty};
         return result;
+    }
+    if (objType.kind == TypeKind::Map) {
+        if (n->field != "len") {
+            addError("a Map has only the 'len' field, not '" + n->field + "'");
+            return Type{TypeKind::Unknown};
+        }
+        auto map = std::move(n->object);
+        expr.node = ast::MapOpExpr{ast::MapOp::Length, std::move(map), nullptr, nullptr};
+        return Type{TypeKind::I64};
     }
     if (objType.kind == TypeKind::Vec) {
         if (n->field != "len") {

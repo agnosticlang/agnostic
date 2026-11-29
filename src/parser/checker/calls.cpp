@@ -113,7 +113,8 @@ Type TypeChecker::checkMethodCall(ast::Expression& expr) {
             for (auto& a : n->args) checkExpression(a);
             return Type{TypeKind::Unknown};
         }
-        if (localType->kind != TypeKind::Vec && (localType->kind != TypeKind::Struct || localType->isSlice())) {
+        if (localType->kind != TypeKind::Vec && localType->kind != TypeKind::Map &&
+            (localType->kind != TypeKind::Struct || localType->isSlice())) {
             addError("a value of type " + localType->toString() + " has no methods");
             for (auto& a : n->args) checkExpression(a);
             return Type{TypeKind::Unknown};
@@ -126,6 +127,11 @@ Type TypeChecker::checkMethodCall(ast::Expression& expr) {
         auto vec = n->receiver ? std::move(n->receiver)
                                : boxed(ast::Expression{ast::IdentifierExpr{n->object}});
         return checkVecMethod(expr, std::move(vec), *localType);
+    }
+    if (localType && localType->kind == TypeKind::Map) {
+        auto map = n->receiver ? std::move(n->receiver)
+                               : boxed(ast::Expression{ast::IdentifierExpr{n->object}});
+        return checkMapMethod(expr, std::move(map), *localType);
     }
     if (localType && localType->kind == TypeKind::Struct) {
         auto& fields = structs_[localType->structName];

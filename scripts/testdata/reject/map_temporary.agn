@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+func make() -> Map<int, int> {
+    var m Map<int, int>
+    return m
+}
+
+func main() {
+    make().clear()
+}

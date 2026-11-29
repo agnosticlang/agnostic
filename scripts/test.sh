@@ -354,6 +354,12 @@ for backend in llvm gcc; do
 done
 expect_windows_run vec "scripts/testdata/vec_test.agn" "$vec_output"
 
+map_output="$(printf '0\nanna=31;bob=41;carl=50;\nbob=41;carl=50;anna=32;filled!=7;\n4541\n0\n1\n5667\n899930\n24989003\n319997\n1 2 high low 3 4\n4\n2 4 pears:13 ripe!\napple pears plum\nzz\n5\n4\n9\nvw\n124000')"
+for backend in llvm gcc; do
+    expect_limited_run map "scripts/testdata/map_test.agn" "$map_output" "$backend" 8192
+done
+expect_windows_run map "scripts/testdata/map_test.agn" "$map_output"
+
 enum_output="$(printf '0\n132301\nnamed boxy figure empty\nboxynamed boxy\n4\nheld\nheld!\n4\n16\n1\n650006')"
 for backend in llvm gcc; do
     expect_limited_run enum_data "scripts/testdata/enum_data_test.agn" "$enum_output" "$backend" 8192
@@ -550,6 +556,19 @@ expect_reject array_temporary "scripts/testdata/reject/array_temporary.agn" "can
 expect_reject array_too_large "scripts/testdata/reject/array_too_large.agn" "is too large to copy"
 expect_reject array_field_exclusive "scripts/testdata/reject/array_field_exclusive.agn" "conflicting access"
 expect_reject array_zero_size "scripts/testdata/reject/array_zero_size.agn" "array size must be a positive integer constant"
+expect_fatal map_missing_key "scripts/testdata/map_missing_key_test.agn" "fatal error: key not found in a Map" 2
+expect_reject map_key_type "scripts/testdata/reject/map_key_type.agn" "a Map key must be an integer, a bool, a string, or an enum without data, not f64"
+expect_reject map_type_arguments "scripts/testdata/reject/map_type_arguments.agn" "a Map takes two types"
+expect_reject map_wrong_key "scripts/testdata/reject/map_wrong_key.agn" "the Map key has type string, got i64"
+expect_reject map_method "scripts/testdata/reject/map_method.agn" "a Map has no method 'push'"
+expect_reject map_moved_key "scripts/testdata/reject/map_moved_key.agn" "use of moved value 'k'"
+expect_reject map_move_element "scripts/testdata/reject/map_move_element.agn" "cannot move an element out of its owner"
+expect_reject map_readonly "scripts/testdata/reject/map_readonly.agn" "cannot modify 'm'"
+expect_reject map_read_and_modify "scripts/testdata/reject/map_read_and_modify.agn" "conflicting access"
+expect_reject map_key_modifies "scripts/testdata/reject/map_key_modifies.agn" "the index modifies the container being indexed"
+expect_reject map_match_frozen "scripts/testdata/reject/map_match_frozen.agn" "while a match arm borrows its data"
+expect_reject map_temporary "scripts/testdata/reject/map_temporary.agn" "'clear' needs a Map stored in a variable"
+expect_reject map_clone_strings "scripts/testdata/reject/map_clone_strings.agn" "cannot clone a value of type Map<i64,string>"
 expect_fatal vec_pop_empty "scripts/testdata/vec_pop_empty_test.agn" "fatal error: pop from an empty Vec" 2
 expect_fatal vec_oob "scripts/testdata/vec_oob_test.agn" "fatal error: index out of range" 2
 expect_reject vec_read_and_modify "scripts/testdata/reject/vec_read_and_modify.agn" "conflicting access"

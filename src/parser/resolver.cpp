@@ -134,7 +134,7 @@ private:
     bool belongsToMain(const std::string& name) const {
         static const std::set<std::string> builtins = {"i64",  "i32",   "i8",    "u64",     "u32",  "u8",
                                                        "f64",  "bool",  "string", "int",    "float", "void",
-                                                       "Box",  "Vec",   "box",    "clone",  "replace", "swap"};
+                                                       "Box",  "Vec",   "Map",    "box",    "clone",  "replace", "swap"};
         return !module_.empty() && find("", name) && !builtins.count(name);
     }
 

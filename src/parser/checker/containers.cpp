@@ -64,7 +64,7 @@ void TypeChecker::checkIntegerBound(const Type& type, const std::string& what) {
     addError(what + " must be an integer, got " + type.toString());
 }
 
-Type TypeChecker::checkIndex(ast::Expression& expr) {
+Type TypeChecker::checkIndex(ast::Expression& expr, Type* container) {
     auto& access = std::get<ast::ArrayAccessExpr>(expr.node);
     Type indexType = checkExpression(*access.index);
     if (auto* name = std::get_if<ast::IdentifierExpr>(&access.object->node)) {
@@ -79,7 +79,13 @@ Type TypeChecker::checkIndex(ast::Expression& expr) {
         }
     }
     Type objectType = checkExpression(*access.object);
+    if (container) *container = objectType;
     if (objectType.kind == TypeKind::Unknown) return objectType;
+    if (objectType.kind == TypeKind::Map) {
+        checkMapKey(*access.index, indexType, *objectType.keyType);
+        checkIndexKeepsContainer(*access.object, *access.index, false);
+        return *objectType.pointee;
+    }
     if (objectType.kind == TypeKind::String) {
         checkIntegerBound(indexType, "string index");
         checkIndexKeepsContainer(*access.object, *access.index, true);
@@ -184,6 +190,60 @@ Type TypeChecker::checkVecMethod(ast::Expression& expr, std::unique_ptr<ast::Exp
     expr.node = ast::VecOpExpr{op, std::move(vec), std::move(argument)};
     if (op == ast::VecOp::Pop || op == ast::VecOp::Remove) return element;
     return Type{TypeKind::Void};
+}
+
+void TypeChecker::checkMapKey(ast::Expression& key, const Type& given, const Type& expected) {
+    if (assignable(key, given, expected)) return;
+    addError("the Map key has type " + expected.toString() + ", got " + given.toString() +
+             conversionHint(key, given, expected));
+}
+
+Type TypeChecker::checkMapMethod(ast::Expression& expr, std::unique_ptr<ast::Expression> map, const Type& type) {
+    auto& call = std::get<ast::MethodCallExpr>(expr.node);
+    std::string method = call.member;
+    ast::MapOp op;
+    if (method == "has") op = ast::MapOp::Has;
+    else if (method == "remove") op = ast::MapOp::Remove;
+    else if (method == "clear") op = ast::MapOp::Clear;
+    else if (method == "keys") op = ast::MapOp::Keys;
+    else {
+        addError("a Map has no method '" + method + "', it has has, remove, clear, and keys");
+        for (auto& argument : call.args) checkExpression(argument);
+        return Type{TypeKind::Unknown};
+    }
+    size_t expected = op == ast::MapOp::Has || op == ast::MapOp::Remove ? 1 : 0;
+    if (call.args.size() != expected) {
+        addError("'" + method + "' expects " + std::to_string(expected) + " argument(s), got " +
+                 std::to_string(call.args.size()));
+        return Type{TypeKind::Unknown};
+    }
+    std::unique_ptr<ast::Expression> key;
+    if (expected == 1) {
+        if (std::get_if<ast::ArgModeExpr>(&call.args[0].node)) {
+            addError("the value passed to '" + method + "' takes no 'mut' or 'own'");
+            return Type{TypeKind::Unknown};
+        }
+        Type given = checkExpression(call.args[0]);
+        checkMapKey(call.args[0], given, *type.keyType);
+        key = boxed(std::move(call.args[0]));
+    }
+    std::string root = placeRoot(*map);
+    bool modifies = op == ast::MapOp::Remove || op == ast::MapOp::Clear;
+    if (!root.empty()) useVar(root);
+    if (modifies && root.empty()) {
+        addError("'" + method + "' needs a Map stored in a variable, field, or element");
+    } else if (modifies) {
+        requireMutable(root, "modify");
+    }
+    Type result{TypeKind::Void};
+    if (op == ast::MapOp::Has) result = Type{TypeKind::Bool};
+    if (op == ast::MapOp::Remove) result = *type.pointee;
+    if (op == ast::MapOp::Keys) {
+        result = Type{TypeKind::Vec};
+        result.pointee = type.keyType;
+    }
+    expr.node = ast::MapOpExpr{op, std::move(map), std::move(key), nullptr};
+    return result;
 }
 
 Type TypeChecker::checkSlice(ast::Expression& expr) {
