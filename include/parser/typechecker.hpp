@@ -121,6 +121,17 @@ private:
     size_t matchCount_ = 0;
     Type checkExpression(ast::Expression& expr);
     Type checkExpressionNode(ast::Expression& expr);
+    Type checkTemplateString(ast::Expression& expr);
+    Type checkIdentifier(ast::Expression& expr);
+    Type checkBinary(ast::Expression& expr);
+    Type checkUnary(ast::Expression& expr);
+    Type checkCall(ast::Expression& expr);
+    Type checkMethodCall(ast::Expression& expr);
+    Type checkAddressOf(ast::Expression& expr);
+    Type checkDeref(ast::Expression& expr);
+    Type checkCast(ast::Expression& expr);
+    Type checkFieldAccess(ast::Expression& expr);
+    Type checkStructLiteral(ast::Expression& expr);
     bool createsOwnedValue(const ast::Expression& expr);
     void checkOperandAccess(const std::vector<const ast::Expression*>& operands, const std::vector<Type>& types);
     Type checkFunctionLiteral(ast::FunctionLiteralExpr& lit);
