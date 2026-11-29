@@ -139,3 +139,19 @@ enum Color {
 An enum is a distinct type with named variants, written as `Color.Red`. Variants can be separated by commas or newlines. The zero value is the first variant. Values of the same enum can be compared with `==` and `!=`. `c as int` gives the position of the variant, starting at 0. There is no conversion from an integer to an enum. Enums declared in a module are visible to the whole program under their own names.
 
 Use [`match`](/en/control-flow/#match) to branch on an enum.
+
+## Slices
+
+```agn
+var arr [5]int
+var all []int = arr[:]
+var mid []int = arr[1:4]
+mid[0] = 100
+var count int = mid.len
+```
+
+A slice `[]T` is a view into an array or another slice: a pointer to the first element and a length. `a[low:high]` takes the elements from `low` up to, but not including, `high`. A missing `low` is 0, and a missing `high` is the length of `a`. `a` must be the name of an array or slice variable. Writing through a slice changes the underlying array. `.len` is the only field, and it is read-only. The zero value is an empty slice.
+
+Indexing a slice and slicing are checked at run time. A bad index stops the program with `fatal error: slice index out of range`, and bad bounds with `fatal error: slice bounds out of range`, both with exit code 2. Bounds are checked against the length of `a`. Indexing a fixed array is not checked.
+
+A slice does not own its elements. As with `&arr`, a slice of a local array must not be used after the function that declared the array returns. Slices cannot be compared, and an array element type cannot be a slice.

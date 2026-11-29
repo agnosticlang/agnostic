@@ -199,6 +199,12 @@ ast::Expression cloneExpr(const ast::Expression& e) {
                 copy.name = node.name;
                 copy.index = std::make_unique<ast::Expression>(cloneExpr(*node.index));
                 out.node = std::move(copy);
+            } else if constexpr (std::is_same_v<T, ast::SliceExpr>) {
+                ast::SliceExpr copy;
+                copy.name = node.name;
+                if (node.low) copy.low = std::make_unique<ast::Expression>(cloneExpr(*node.low));
+                if (node.high) copy.high = std::make_unique<ast::Expression>(cloneExpr(*node.high));
+                out.node = std::move(copy);
             } else if constexpr (std::is_same_v<T, ast::StringIndexExpr>) {
                 ast::StringIndexExpr copy;
                 copy.str = std::make_unique<ast::Expression>(cloneExpr(*node.str));
@@ -424,6 +430,10 @@ std::string rewriteOne(const std::string& s, size_t& pos, MonoState& st, const S
         pos++;
         return "*" + rewriteOne(s, pos, st, subst);
     }
+    if (s.compare(pos, 2, "[]") == 0) {
+        pos += 2;
+        return "[]" + rewriteOne(s, pos, st, subst);
+    }
     if (s.compare(pos, 5, "func(") == 0) {
         pos += 5;
         std::string out = "func(";
@@ -591,6 +601,9 @@ void rewriteExpr(ast::Expression& e, MonoState& st, const GenSubst& subst) {
                 for (auto& a : node.args) rewriteExpr(a, st, subst);
             } else if constexpr (std::is_same_v<T, ast::ArrayAccessExpr>) {
                 rewriteExpr(*node.index, st, subst);
+            } else if constexpr (std::is_same_v<T, ast::SliceExpr>) {
+                if (node.low) rewriteExpr(*node.low, st, subst);
+                if (node.high) rewriteExpr(*node.high, st, subst);
             } else if constexpr (std::is_same_v<T, ast::StringIndexExpr>) {
                 rewriteExpr(*node.str, st, subst);
                 rewriteExpr(*node.index, st, subst);

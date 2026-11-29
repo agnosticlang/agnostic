@@ -309,6 +309,15 @@ struct GccBackend::Impl {
             for (auto& name : n->capturedVars) out.insert(name);
         } else if (auto* n = std::get_if<ast::StructLiteralExpr>(&expr.node)) {
             for (auto& [fname, fexpr] : n->fields) { (void)fname; collectCapturedExpr(fexpr, out); }
+        } else if (auto* n = std::get_if<ast::MakeSliceExpr>(&expr.node)) {
+            collectCapturedExpr(*n->data, out);
+            collectCapturedExpr(*n->low, out);
+            collectCapturedExpr(*n->high, out);
+            collectCapturedExpr(*n->limit, out);
+        } else if (auto* n = std::get_if<ast::ElementPtrExpr>(&expr.node)) {
+            collectCapturedExpr(*n->data, out);
+            collectCapturedExpr(*n->index, out);
+            collectCapturedExpr(*n->length, out);
         }
     }
 
@@ -931,7 +940,47 @@ struct GccBackend::Impl {
         return TypedValue{buf, Type{TypeKind::String}};
     }
 
+    TypedValue genElementPtr(ast::ElementPtrExpr& expr) {
+        Type element = checker.resolveTypeString(expr.elementType);
+        auto* data = materialize(bitcast(genExpr(*expr.data).value, gcc_jit_type_get_pointer(gccType(element))),
+                                 gcc_jit_type_get_pointer(gccType(element)));
+        auto* index = materialize(toI64(genExpr(*expr.index)), i64Ty);
+        auto* length = materialize(toI64(genExpr(*expr.length)), i64Ty);
+        auto* checked = callRt("agn_rt_check_index", i64Ty, {i64Ty, i64Ty}, {index, length});
+        auto* slot = gcc_jit_context_new_array_access(ctxt, loc, data, checked);
+        Type pointer{TypeKind::Ptr};
+        pointer.pointee = std::make_shared<Type>(element);
+        return TypedValue{bitcast(gcc_jit_lvalue_get_address(slot, loc), gccType(pointer)), pointer};
+    }
+
+    TypedValue genMakeSlice(ast::MakeSliceExpr& expr) {
+        Type element = checker.resolveTypeString(expr.elementType);
+        auto* elementPtrTy = gcc_jit_type_get_pointer(gccType(element));
+        auto* data = materialize(bitcast(genExpr(*expr.data).value, elementPtrTy), elementPtrTy);
+        auto* low = materialize(toI64(genExpr(*expr.low)), i64Ty);
+        auto* high = materialize(toI64(genExpr(*expr.high)), i64Ty);
+        auto* limit = materialize(toI64(genExpr(*expr.limit)), i64Ty);
+        callRt("agn_rt_check_slice", voidTy, {i64Ty, i64Ty, i64Ty}, {low, high, limit});
+
+        auto* structGcc = structTypes.at(expr.sliceType);
+        auto* slice = gcc_jit_function_new_local(curFn, loc, gcc_jit_struct_as_type(structGcc),
+                                                 ("slice" + std::to_string(tempCounter++)).c_str());
+        auto* dataField = gcc_jit_struct_get_field(structGcc, 0);
+        auto* lengthField = gcc_jit_struct_get_field(structGcc, 1);
+        Type dataType = checker.structs().at(expr.sliceType)[0].second;
+        auto* start = gcc_jit_lvalue_get_address(gcc_jit_context_new_array_access(ctxt, loc, data, low), loc);
+        gcc_jit_block_add_assignment(curBlock, loc, gcc_jit_lvalue_access_field(slice, loc, dataField),
+                                     bitcast(start, gccType(dataType)));
+        auto* length = gcc_jit_context_new_binary_op(ctxt, loc, GCC_JIT_BINARY_OP_MINUS, i64Ty, high, low);
+        gcc_jit_block_add_assignment(curBlock, loc, gcc_jit_lvalue_access_field(slice, loc, lengthField), length);
+        Type type{TypeKind::Struct};
+        type.structName = expr.sliceType;
+        return TypedValue{gcc_jit_lvalue_as_rvalue(slice), type};
+    }
+
     TypedValue genExpr(ast::Expression& expr) {
+        if (auto* n = std::get_if<ast::ElementPtrExpr>(&expr.node)) return genElementPtr(*n);
+        if (auto* n = std::get_if<ast::MakeSliceExpr>(&expr.node)) return genMakeSlice(*n);
         if (auto* n = std::get_if<ast::NumberExpr>(&expr.node)) {
             return TypedValue{gcc_jit_context_new_rvalue_from_long(ctxt, i64Ty, long(n->value)), Type{TypeKind::I64}};
         }

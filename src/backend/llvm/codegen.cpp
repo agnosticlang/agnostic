@@ -405,6 +405,15 @@ struct Codegen::Impl {
             for (auto& name : n->capturedVars) out.insert(name);
         } else if (auto* n = std::get_if<ast::StructLiteralExpr>(&expr.node)) {
             for (auto& [fname, fexpr] : n->fields) { (void)fname; collectCapturedExpr(fexpr, out); }
+        } else if (auto* n = std::get_if<ast::MakeSliceExpr>(&expr.node)) {
+            collectCapturedExpr(*n->data, out);
+            collectCapturedExpr(*n->low, out);
+            collectCapturedExpr(*n->high, out);
+            collectCapturedExpr(*n->limit, out);
+        } else if (auto* n = std::get_if<ast::ElementPtrExpr>(&expr.node)) {
+            collectCapturedExpr(*n->data, out);
+            collectCapturedExpr(*n->index, out);
+            collectCapturedExpr(*n->length, out);
         }
     }
 
@@ -887,7 +896,38 @@ struct Codegen::Impl {
         return TypedValue{buf, Type{TypeKind::String}};
     }
 
+    TypedValue genElementPtr(ast::ElementPtrExpr& expr) {
+        Type element = checker.resolveTypeString(expr.elementType);
+        auto data = genExpr(*expr.data);
+        auto* index = toI64(genExpr(*expr.index));
+        auto* length = toI64(genExpr(*expr.length));
+        auto* checkTy = llvm::FunctionType::get(i64Ty, {i64Ty, i64Ty}, false);
+        auto* checked = builder.CreateCall(getRtFn("agn_rt_check_index", checkTy), {index, length});
+        auto* address = builder.CreateGEP(llvmType(element), data.value, {checked});
+        Type pointer{TypeKind::Ptr};
+        pointer.pointee = std::make_shared<Type>(element);
+        return TypedValue{address, pointer};
+    }
+
+    TypedValue genMakeSlice(ast::MakeSliceExpr& expr) {
+        Type element = checker.resolveTypeString(expr.elementType);
+        auto data = genExpr(*expr.data);
+        auto* low = toI64(genExpr(*expr.low));
+        auto* high = toI64(genExpr(*expr.high));
+        auto* limit = toI64(genExpr(*expr.limit));
+        auto* checkTy = llvm::FunctionType::get(llvm::Type::getVoidTy(ctx), {i64Ty, i64Ty, i64Ty}, false);
+        builder.CreateCall(getRtFn("agn_rt_check_slice", checkTy), {low, high, limit});
+        llvm::Value* slice = llvm::UndefValue::get(structTypes.at(expr.sliceType));
+        slice = builder.CreateInsertValue(slice, builder.CreateGEP(llvmType(element), data.value, {low}), {0});
+        slice = builder.CreateInsertValue(slice, builder.CreateSub(high, low), {1});
+        Type type{TypeKind::Struct};
+        type.structName = expr.sliceType;
+        return TypedValue{slice, type};
+    }
+
     TypedValue genExpr(ast::Expression& expr) {
+        if (auto* n = std::get_if<ast::ElementPtrExpr>(&expr.node)) return genElementPtr(*n);
+        if (auto* n = std::get_if<ast::MakeSliceExpr>(&expr.node)) return genMakeSlice(*n);
         if (auto* n = std::get_if<ast::NumberExpr>(&expr.node)) {
             return TypedValue{llvm::ConstantInt::get(i64Ty, uint64_t(n->value), true), Type{TypeKind::I64}};
         }

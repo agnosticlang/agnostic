@@ -117,12 +117,34 @@ struct StructLiteralExpr {
     std::vector<std::pair<std::string, Expression>> fields;
 };
 
+struct SliceExpr {
+    std::string name;
+    std::unique_ptr<Expression> low;
+    std::unique_ptr<Expression> high;
+};
+
+struct MakeSliceExpr {
+    std::unique_ptr<Expression> data;
+    std::unique_ptr<Expression> low;
+    std::unique_ptr<Expression> high;
+    std::unique_ptr<Expression> limit;
+    std::string elementType;
+    std::string sliceType;
+};
+
+struct ElementPtrExpr {
+    std::unique_ptr<Expression> data;
+    std::unique_ptr<Expression> index;
+    std::unique_ptr<Expression> length;
+    std::string elementType;
+};
+
 struct Expression {
     std::variant<
         NumberExpr, FloatExpr, BoolExpr, StringExpr, TemplateStringExpr, IdentifierExpr,
         BinaryExpr, UnaryExpr, CallExpr, MethodCallExpr, ArrayAccessExpr,
         StringIndexExpr, AddressOfExpr, DerefExpr, FieldAccessExpr,
-        FunctionLiteralExpr, StructLiteralExpr, CastExpr> node;
+        FunctionLiteralExpr, StructLiteralExpr, CastExpr, SliceExpr, MakeSliceExpr, ElementPtrExpr> node;
 };
 
 struct VarDeclStmt {

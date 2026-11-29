@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+struct Point {
+    x int
+    y int
+}
+
+struct View {
+    items []int
+}
+
+enum Color {
+    Red, Green
+}
+
+func sum(s []int) int {
+    var total int = 0
+    var i int = 0
+    for i < s.len {
+        total = total + s[i]
+        i = i + 1
+    }
+    return total
+}
+
+func fill(s []int, v int) {
+    var i int = 0
+    for i < s.len {
+        s[i] = v + i
+        i = i + 1
+    }
+}
+
+func head(comptime T type, s []T) T {
+    return s[0]
+}
+
+func tail(s []int) []int {
+    return s[1:]
+}
+
+func main() {
+    var arr [5]int
+    var all []int = arr[:]
+    fill(all, 10)
+    stdio.Println(sum(all))
+    stdio.Println(arr[4])
+    var mid = arr[1:4]
+    stdio.Println(mid.len)
+    stdio.Println(sum(mid))
+    mid[0] = 100
+    stdio.Println(arr[1])
+    stdio.Println(sum(tail(mid)))
+    var empty []int
+    stdio.Println(empty.len)
+    stdio.Println(sum(arr[2:2]))
+    var v View = View{items: arr[:2]}
+    var items []int = v.items
+    stdio.Println(sum(items))
+    stdio.Println(head(mid))
+    var points [2]Point
+    var ps []Point = points[:]
+    ps[1] = Point{x: 3, y: 4}
+    var p Point = ps[1]
+    stdio.Println(p.x * p.y)
+    var colors [3]Color
+    var cs []Color = colors[:]
+    cs[2] = Color.Green
+    stdio.Println(head(cs[2:]) as int)
+    var bytes [4]u8
+    var bs []u8 = bytes[:]
+    bs[3] = 200
+    stdio.Println(bs[3] as int)
+    var ptr *int = &all[2]
+    *ptr = 55
+    stdio.Println(arr[2])
+    var get func() int = func() int {
+        return all[2] + mid.len
+    }
+    stdio.Println(get())
+    stdio.PrintlnStr("value $(all[2]) $(all[2]:04d)")
+}

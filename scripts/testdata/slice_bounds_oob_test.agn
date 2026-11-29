@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+func main() {
+    var arr [3]int
+    var s []int = arr[:]
+    var i int = 4
+    var t = s[0:i]
+}

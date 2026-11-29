@@ -240,6 +240,16 @@ expect_llvm_run enum_match "scripts/testdata/modules/enum_match_test.agn" "$(pri
 expect_gcc_run enum_match "scripts/testdata/modules/enum_match_test.agn" "$(printf '4\n3\n2\n0\nzero\nsmall\nlimit\nother\n3\ntrue')"
 expect_llvm_run comptime_infer "scripts/testdata/comptime_infer_test.agn" "$(printf '7\n8\n200\n5\n10\n11\n0\n12\ntext\n1\n15\n25\n13\n14\n125')"
 expect_gcc_run comptime_infer "scripts/testdata/comptime_infer_test.agn" "$(printf '7\n8\n200\n5\n10\n11\n0\n12\ntext\n1\n15\n25\n13\n14\n125')"
+expect_llvm_run slices "scripts/testdata/slices_test.agn" "$(printf '60\n14\n3\n36\n100\n25\n0\n0\n110\n100\n12\n1\n200\n55\n58\nvalue 55 0055')"
+expect_gcc_run slices "scripts/testdata/slices_test.agn" "$(printf '60\n14\n3\n36\n100\n25\n0\n0\n110\n100\n12\n1\n200\n55\n58\nvalue 55 0055')"
+for mem in manual orc; do
+    expect_mem_run "$mem" slices "scripts/testdata/slices_test.agn" "$(printf '60\n14\n3\n36\n100\n25\n0\n0\n110\n100\n12\n1\n200\n55\n58\nvalue 55 0055')"
+    expect_mem_run "$mem" slices "scripts/testdata/slices_test.agn" "$(printf '60\n14\n3\n36\n100\n25\n0\n0\n110\n100\n12\n1\n200\n55\n58\nvalue 55 0055')" gcc
+done
+expect_mem_fatal arc slice_index_oob "scripts/testdata/slice_index_oob_test.agn" "fatal error: slice index out of range" 2
+expect_mem_fatal arc slice_bounds_oob "scripts/testdata/slice_bounds_oob_test.agn" "fatal error: slice bounds out of range" 2
+expect_freebsd_compile slices "scripts/testdata/slices_test.agn"
+expect_hurd_compile slices "scripts/testdata/slices_test.agn"
 
 expect_freebsd_compile closures "examples/closures.agn"
 expect_freebsd_compile structs "examples/structs.agn"
@@ -383,5 +393,6 @@ expect_reject int_to_enum "scripts/testdata/reject/int_to_enum.agn" "expected Co
 expect_reject enum_unknown_variant "scripts/testdata/reject/enum_unknown_variant.agn" "enum 'Color' has no variant 'Gren' (did you mean 'Green'?)"
 expect_reject infer_conflict "scripts/testdata/reject/infer_conflict.agn" "conflicting types for 'T': i64 and string"
 expect_reject infer_unbound "scripts/testdata/reject/infer_unbound.agn" "cannot infer type argument 'T' of 'get'"
+expect_reject slice_len_assign "scripts/testdata/reject/slice_len_assign.agn" "field assignment requires a struct type, got []i64"
 
 exit $fail

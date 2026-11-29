@@ -32,6 +32,7 @@ struct Type {
     std::string structName;
 
     bool isNumeric() const;
+    bool isSlice() const { return kind == TypeKind::Struct && elementType != nullptr; }
     bool isInteger() const { return isNumeric() && kind != TypeKind::F64; }
     bool isFloat() const { return kind == TypeKind::F64; }
     bool canAssignTo(const Type& other) const;
@@ -93,6 +94,13 @@ private:
 
     std::optional<Type> lookupVar(const std::string& name);
     void declareVar(const std::string& name, const Type& type);
+
+    Type sliceType(const Type& element);
+    Type checkIndex(ast::Expression& expr);
+    Type checkSlice(ast::Expression& expr);
+    ast::Expression elementPointer(const std::string& name, const Type& slice,
+                                   std::unique_ptr<ast::Expression> index) const;
+    void checkIntegerBound(const Type& type, const std::string& what);
 
     using TypeBindings = std::unordered_map<std::string, std::string>;
 

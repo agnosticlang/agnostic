@@ -127,6 +127,13 @@ ast::ConstDecl Parser::parseConstDecl() {
 }
 
 std::optional<std::string> Parser::tryParseType() {
+    if (current().kind == TokenKind::LBracket && peek(1).kind == TokenKind::RBracket) {
+        advance();
+        advance();
+        auto element = tryParseType();
+        if (!element) error("expected element type after '[]'");
+        return "[]" + *element;
+    }
     if (current().kind == TokenKind::Star) {
         advance();
         auto pointee = tryParseType();
@@ -167,7 +174,8 @@ bool Parser::looksLikeGenericArgsHead() const {
     while (depth > 0) {
         if (offset > 64) return false;
         TokenKind k = peek(offset).kind;
-        if (k == TokenKind::Identifier || k == TokenKind::Comma) {
+        if (k == TokenKind::Identifier || k == TokenKind::Comma || k == TokenKind::LBracket ||
+            k == TokenKind::RBracket) {
             // part of a type-argument name or separator
         } else if (k == TokenKind::Less) {
             depth++;
@@ -444,7 +452,7 @@ ast::Statement Parser::parseVarDecl() {
 
     if (current().kind == TokenKind::Colon) advance();
 
-    if (current().kind == TokenKind::LBracket) {
+    if (current().kind == TokenKind::LBracket && peek(1).kind != TokenKind::RBracket) {
         advance();
         size_t size = 0;
         std::string sizeName;
@@ -835,7 +843,13 @@ ast::Expression Parser::parseTemplateString(const std::string& s) {
 }
 
 std::pair<std::string, std::optional<ast::FormatSpec>> Parser::parseFormatSpec(const std::string& exprStr) {
-    size_t colonPos = exprStr.rfind(':');
+    size_t colonPos = std::string::npos;
+    int depth = 0;
+    for (size_t at = 0; at < exprStr.size(); at++) {
+        if (exprStr[at] == '[') depth++;
+        else if (exprStr[at] == ']') depth--;
+        else if (exprStr[at] == ':' && depth == 0) colonPos = at;
+    }
     if (colonPos == std::string::npos) return {exprStr, std::nullopt};
 
     std::string exprPart = trim(exprStr.substr(0, colonPos));
@@ -866,6 +880,23 @@ std::pair<std::string, std::optional<ast::FormatSpec>> Parser::parseFormatSpec(c
     }
 
     return {exprPart, spec};
+}
+
+ast::Expression Parser::parseIndexOrSlice(const std::string& name) {
+    expect(TokenKind::LBracket);
+    std::unique_ptr<ast::Expression> low;
+    if (current().kind != TokenKind::Colon) {
+        low = box(parseExpression());
+        if (current().kind != TokenKind::Colon) {
+            expect(TokenKind::RBracket);
+            return ast::Expression{ast::ArrayAccessExpr{name, std::move(low)}};
+        }
+    }
+    advance();
+    std::unique_ptr<ast::Expression> high;
+    if (current().kind != TokenKind::RBracket) high = box(parseExpression());
+    expect(TokenKind::RBracket);
+    return ast::Expression{ast::SliceExpr{name, std::move(low), std::move(high)}};
 }
 
 ast::Expression Parser::parsePrimary() {
@@ -952,12 +983,7 @@ ast::Expression Parser::parsePrimary() {
                 return ast::Expression{ast::CallExpr{name, std::move(args)}};
             }
 
-            if (current().kind == TokenKind::LBracket) {
-                advance();
-                ast::Expression index = parseExpression();
-                expect(TokenKind::RBracket);
-                return ast::Expression{ast::ArrayAccessExpr{name, box(std::move(index))}};
-            }
+            if (current().kind == TokenKind::LBracket) return parseIndexOrSlice(name);
 
             if (current().kind == TokenKind::LeftBrace && !noStructLiteral_) {
                 advance();
