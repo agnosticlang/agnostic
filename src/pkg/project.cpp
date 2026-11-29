@@ -4,6 +4,9 @@
 
 #include "pkg/error.hpp"
 
+#include <deque>
+#include <set>
+
 namespace fs = std::filesystem;
 
 namespace agn::pkg {
@@ -17,43 +20,157 @@ fs::path findProjectRoot(const fs::path& start) {
                 " or its parent folders, run 'agnostic init' to create a project");
 }
 
+std::string normalizeUrl(std::string url) {
+    while (url.size() > 1 && url.back() == '/') url.pop_back();
+    bool known = url.rfind("https://", 0) == 0 || url.rfind("http://", 0) == 0 || url.rfind("file://", 0) == 0 ||
+                 url.rfind("/", 0) == 0;
+    if (!known) {
+        throw Error("unsupported repository address '" + url +
+                    "': use an https:// URL (file:// and absolute paths work for local repositories, SSH is not "
+                    "supported)");
+    }
+    return url;
+}
+
 namespace {
 
-struct Graph {
-    Project project;
-    std::map<std::string, size_t> byDirectory;
+bool isRemote(const std::string& url) { return url.rfind("https://", 0) == 0 || url.rfind("http://", 0) == 0; }
 
-    size_t add(const fs::path& directory, Manifest manifest) {
-        std::string key = directory.string();
-        auto found = byDirectory.find(key);
-        if (found != byDirectory.end()) return found->second;
-        size_t index = project.packages.size();
-        byDirectory.emplace(key, index);
-        project.packages.push_back(Package{directory, std::move(manifest), {}});
+struct Origin {
+    std::string git;
+    fs::path checkout;
+};
 
-        for (auto& dependency : project.packages[index].manifest.dependencies) {
-            Dependency wanted = dependency;
-            size_t target = resolve(directory, wanted);
-            project.packages[index].dependencies.emplace(wanted.name, target);
+fs::path pathDependency(const fs::path& from, const Origin& origin, const Dependency& dependency) {
+    std::error_code ec;
+    fs::path directory = fs::canonical(from / dependency.path, ec);
+    if (ec) throw Error("dependency '" + dependency.name + "': no folder " + (from / dependency.path).string());
+    if (!origin.git.empty()) {
+        fs::path relative = directory.lexically_relative(fs::canonical(origin.checkout));
+        if (relative.empty() || *relative.begin() == "..") {
+            throw Error("dependency '" + dependency.name + "' of " + origin.git +
+                        " points outside of its repository");
         }
-        return index;
+    }
+    return directory;
+}
+
+std::string gitDependency(const Origin& origin, const Dependency& dependency) {
+    std::string url = normalizeUrl(dependency.git);
+    if (isRemote(origin.git) && !isRemote(url)) {
+        throw Error("dependency '" + dependency.name + "' of " + origin.git + " points to a local repository");
+    }
+    return url;
+}
+
+class Resolution {
+public:
+    explicit Resolution(Store& store) : store_(store) {}
+
+    void selectVersions(const fs::path& root, const Manifest& manifest) {
+        require(root, manifest, Origin{});
+        while (!pending_.empty()) {
+            auto [url, version] = pending_.front();
+            pending_.pop_front();
+            Checkout checkout = store_.get(url, version);
+            Manifest found = loadManifest(checkout.directory);
+            if (found.version != version) {
+                throw Error("tag " + version.tag() + " of " + url + " has version " + found.version.text() +
+                            " in its " + kManifestName);
+            }
+            visited_[{url, version}] = LockedPackage{found.name, checkout.commit, false};
+            require(checkout.directory, found, Origin{url, checkout.directory});
+        }
     }
 
-    size_t resolve(const fs::path& from, const Dependency& dependency) {
-        if (dependency.isGit()) throw Error("dependency '" + dependency.name + "': git dependencies are not supported");
-        std::error_code ec;
-        fs::path directory = fs::canonical(from / dependency.path, ec);
-        if (ec) throw Error("dependency '" + dependency.name + "': no folder " + (from / dependency.path).string());
-        return add(directory, loadManifest(directory));
+    Project build(const fs::path& root, Manifest manifest) {
+        add(root, std::move(manifest), Origin{});
+        return std::move(project_);
+    }
+
+    Lock lock() const { return visited_; }
+
+private:
+    Store& store_;
+    std::map<std::string, Version> selected_;
+    std::map<std::string, std::pair<Version, std::string>> first_;
+    std::deque<std::pair<std::string, Version>> pending_;
+    std::set<std::pair<std::string, Version>> queued_;
+    std::set<fs::path> scanned_;
+    Lock visited_;
+    Project project_;
+    std::map<fs::path, size_t> byDirectory_;
+
+    void require(const fs::path& directory, const Manifest& manifest, const Origin& origin) {
+        if (!scanned_.insert(directory).second) return;
+        for (auto& dependency : manifest.dependencies) {
+            if (!dependency.isGit()) {
+                fs::path target = pathDependency(directory, origin, dependency);
+                require(target, loadManifest(target), origin);
+                continue;
+            }
+            std::string url = gitDependency(origin, dependency);
+            const Version& version = dependency.version;
+            auto [earlier, isNew] = first_.emplace(url, std::make_pair(version, manifest.name));
+            if (!isNew && earlier->second.first.major != version.major) {
+                throw Error(url + " is required in two major versions: " + earlier->second.first.text() + " by '" +
+                            earlier->second.second + "' and " + version.text() + " by '" + manifest.name + "'");
+            }
+            auto [selected, added] = selected_.emplace(url, version);
+            if (!added && selected->second < version) selected->second = version;
+            if (queued_.emplace(url, version).second) pending_.emplace_back(url, version);
+        }
+    }
+
+    size_t add(const fs::path& directory, Manifest manifest, const Origin& origin) {
+        auto found = byDirectory_.find(directory);
+        if (found != byDirectory_.end()) return found->second;
+        size_t index = project_.packages.size();
+        byDirectory_.emplace(directory, index);
+        project_.packages.push_back(Package{directory, manifest, origin.git, {}});
+
+        for (auto& dependency : manifest.dependencies) {
+            size_t target;
+            if (dependency.isGit()) {
+                std::string url = gitDependency(origin, dependency);
+                Version version = selected_.at(url);
+                visited_.at({url, version}).selected = true;
+                Checkout checkout = store_.get(url, version);
+                target = add(checkout.directory, loadManifest(checkout.directory), Origin{url, checkout.directory});
+            } else {
+                fs::path path = pathDependency(directory, origin, dependency);
+                target = add(path, loadManifest(path), origin);
+            }
+            project_.packages[index].dependencies.emplace(dependency.name, target);
+        }
+        return index;
     }
 };
 
 } // namespace
 
-Project loadProject(const fs::path& root) {
-    Graph graph;
-    graph.add(fs::canonical(root), loadManifest(root));
-    return std::move(graph.project);
+Project loadProject(const fs::path& root, const ResolveOptions& options) {
+    fs::path directory = fs::canonical(root);
+    fs::path lockFile = directory / kLockName;
+    bool hasLock = fs::exists(lockFile);
+    std::string before = hasLock ? readText(lockFile) : "";
+
+    Manifest manifest = loadManifest(directory);
+    Store store(hasLock ? parseLock(before, lockFile.string()) : Lock{}, options.fetch);
+    Resolution resolution(store);
+    resolution.selectVersions(directory, manifest);
+    Project project = resolution.build(directory, std::move(manifest));
+
+    Lock lock = resolution.lock();
+    std::string after = lock.empty() ? "" : formatLock(lock);
+    if (after != before || (lock.empty() && hasLock)) {
+        if (options.locked) {
+            throw Error(std::string(kLockName) + " does not match the manifests, run 'agnostic fetch' without --locked");
+        }
+        if (lock.empty()) fs::remove(lockFile);
+        else writeText(lockFile, after);
+    }
+    return project;
 }
 
 } // namespace agn::pkg

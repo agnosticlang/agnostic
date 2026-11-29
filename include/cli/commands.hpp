@@ -14,10 +14,19 @@ struct Options {
     std::vector<std::string> arguments;
     std::vector<std::string> programArguments;
     bool library = false;
+    bool locked = false;
+    bool offline = false;
+    std::string alias;
+    std::string path;
 };
 
 int runInit(const Options& options);
 int runBuild(const Options& options);
 int runRun(const Options& options);
+int runAdd(const Options& options);
+int runRemove(const Options& options);
+int runUpdate(const Options& options);
+int runFetch(const Options& options);
+int runClean(const Options& options);
 
 } // namespace agn::cli

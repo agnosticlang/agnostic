@@ -10,6 +10,7 @@ BUILD_DIR="${1:-build}"
 AGNOSTIC="$BUILD_DIR/src/cli/agnostic"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
+export XDG_CACHE_HOME="$WORK_DIR/cache"
 
 fail=0
 
@@ -677,4 +678,142 @@ expect_reject extern_mut "scripts/testdata/reject/extern_mut.agn" "cannot be 'mu
 expect_reject extern_struct "scripts/testdata/reject/extern_struct.agn" "takes only numbers"
 expect_reject extern_slice "scripts/testdata/reject/extern_slice.agn" "takes only numbers"
 expect_reject extern_method "scripts/testdata/reject/extern_method.agn" "a method cannot be 'extern'"
+# commit_files <repository> <folder> <tag> [annotated]
+commit_files() {
+    [ -d "$1" ] || git init --quiet --bare "$1"
+    {
+        printf 'commit refs/heads/main\ncommitter test <test@example.invalid> 0 +0000\ndata 0\n'
+        if git -C "$1" rev-parse --verify --quiet refs/heads/main >/dev/null; then
+            printf 'from refs/heads/main^0\n'
+        fi
+        printf 'deleteall\n'
+        (cd "$2" && find . -type f | sort) | while IFS= read -r file; do
+            printf 'M 100644 inline %s\ndata %s\n' "${file#./}" "$(wc -c < "$2/$file" | tr -d ' ')"
+            cat "$2/$file"
+            printf '\n'
+        done
+        if [ "${4:-}" = annotated ]; then
+            printf 'tag %s\nfrom refs/heads/main\ntagger test <test@example.invalid> 0 +0000\ndata 0\n' "$3"
+        else
+            printf 'reset refs/tags/%s\nfrom refs/heads/main\n\n' "$3"
+        fi
+    } | git -C "$1" fast-import --quiet --force
+}
+
+REPOS="$WORK_DIR/repos"
+mkdir -p "$REPOS"
+
+# make_version <name> <version> <dependencies> <body>
+make_version() {
+    source_dir="$WORK_DIR/sources/$1-$2"
+    mkdir -p "$source_dir"
+    printf '[package]\nname = "%s"\nversion = "%s"\n\n[dependencies]\n%b' "$1" "$2" "$3" > "$source_dir/agnostic.toml"
+    printf 'package %s\n\n%b' "$1" "$4" > "$source_dir/$1.agn"
+}
+
+for version in 1.0.0:100 1.2.0:120 1.3.0:130 2.0.0:200; do
+    make_version base "${version%:*}" '' "pub func V() -> int {\n    return ${version#*:}\n}\n"
+    commit_files "$REPOS/base" "$WORK_DIR/sources/base-${version%:*}" "v${version%:*}"
+done
+make_version mid 1.0.0 "base = { git = \"$REPOS/base\", version = \"1.2.0\" }\n" \
+    'import "base"\n\npub func V() -> int {\n    return base.V() + 1\n}\n'
+commit_files "$REPOS/mid" "$WORK_DIR/sources/mid-1.0.0" v1.0.0 annotated
+
+# $1 name, $2 expected exit status (0 or 1), $3 expected part of the output, rest: compiler arguments
+expect_command() {
+    name=$1
+    expected_status=$2
+    expected_output=$3
+    shift 3
+    actual_status=0
+    actual_output="$(cd "$GIT_APP" && ulimit -v 4194304 && "$AGNOSTIC_PATH" "$@" 2>&1)" || actual_status=1
+    case "$actual_output" in
+        *"$expected_output"*) matched=1 ;;
+        *) matched=0 ;;
+    esac
+    if [ "$actual_status" != "$expected_status" ] || [ "$matched" != 1 ]; then
+        echo "FAIL: $name (packages) exit $actual_status"
+        echo "  expected: $expected_output"
+        echo "  actual:   $actual_output"
+        fail=1
+        return
+    fi
+    echo "PASS: $name (packages)"
+}
+
+# $1 name, $2 condition command run in the project folder
+expect_state() {
+    if (cd "$GIT_APP" && eval "$2"); then
+        echo "PASS: $1 (packages)"
+    else
+        echo "FAIL: $1 (packages): $2"
+        fail=1
+    fi
+}
+
+GIT_APP="$WORK_DIR/gitapp"
+mkdir -p "$GIT_APP"
+expect_command init 0 "Created program 'app'" init app
+expect_command add_version 0 "Added 'base' v1.0.0" add "$REPOS/base@1.0.0"
+expect_command add_alias 0 "Added 'm' v1.0.0" add "file://$REPOS/mid/" --as m
+printf 'package main\n\nimport "stdio"\nimport "base"\nimport "m"\n\nfunc main() {\n    stdio.Println(base.V())\n    stdio.Println(m.V())\n}\n' \
+    > "$GIT_APP/main.agn"
+expect_command minimal_version 0 "$(printf '120\n121')" run
+expect_state lock_content 'grep -q "^\[\[required\]\]" agnostic.lock && grep -q "version = \"1.2.0\"" agnostic.lock'
+expect_command offline_locked 0 'Compilation successful' build --offline --locked
+expect_state no_build_folders '[ "$(ls | tr "\n" " ")" = "agnostic.lock agnostic.toml app main.agn " ]'
+expect_command clean 0 'Cleared' clean
+expect_command offline_empty_cache 1 'is not in the cache' build --offline
+expect_command fetch 0 'Downloading' fetch
+expect_command update 0 "Updated 'base' v1.0.0 -> v1.3.0" update
+expect_command updated_run 0 "$(printf '130\n131')" run
+expect_command two_majors 1 'is required in two major versions' add "$REPOS/base@2.0.0" --as other
+expect_command missing_tag 1 'has no tag v1.9.0 (it has v1.0.0, v1.2.0, v1.3.0, v2.0.0)' add "$REPOS/base@1.9.0" --as other
+expect_state failed_add_restores '! grep -q other agnostic.toml'
+expect_command ssh_rejected 1 'unsupported repository address' add git@example.invalid:a/b
+expect_command duplicate_name 1 "already has a dependency 'base'" add "$REPOS/base@1.0.0"
+
+cp "$GIT_APP/agnostic.toml" "$WORK_DIR/gitapp.toml"
+sed 's/version = "1.3.0"/version = "1.2.0"/' "$WORK_DIR/gitapp.toml" > "$GIT_APP/agnostic.toml"
+expect_command locked_mismatch 1 'does not match the manifests' build --locked
+cp "$WORK_DIR/gitapp.toml" "$GIT_APP/agnostic.toml"
+
+make_version base 1.3.0 '' 'pub func V() -> int {\n    return 131\n}\n'
+commit_files "$REPOS/base" "$WORK_DIR/sources/base-1.3.0" v1.3.0
+expect_command moved_tag_cached 0 "$(printf '130\n131')" run
+expect_command clean_again 0 'Cleared' clean
+expect_command moved_tag 1 'now points to commit' run
+expect_command moved_tag_update 0 'warning: tag v1.3.0' update base
+expect_command moved_tag_accepted 0 "$(printf '131\n132')" run
+
+printf 'package main\n\nimport "stdio"\nimport "base"\n\nfunc main() {\n    stdio.Println(base.V())\n}\n' > "$GIT_APP/main.agn"
+expect_command remove 0 "Removed 'm'" remove m
+expect_state lock_pruned '! grep -q mid agnostic.lock'
+expect_command remove_unknown 1 "no dependency 'nothing'" remove nothing
+
+mkdir -p "$WORK_DIR/sources/plain"
+printf 'x\n' > "$WORK_DIR/sources/plain/README"
+commit_files "$REPOS/plain" "$WORK_DIR/sources/plain" v1.0.0
+expect_command not_a_package 1 'is not an Agnostic package' add "$REPOS/plain"
+
+make_version escape 1.0.0 'out = { path = "../outside" }\n' ''
+mkdir -p "$WORK_DIR/sources/outside"
+commit_files "$REPOS/escape" "$WORK_DIR/sources/escape-1.0.0" v1.0.0
+expect_command path_escape 1 "dependency 'out'" add "$REPOS/escape"
+
+make_version linked 1.0.0 '' ''
+git init --quiet --bare "$REPOS/linked"
+{
+    printf 'commit refs/heads/main\ncommitter test <test@example.invalid> 0 +0000\ndata 0\n'
+    printf 'M 120000 inline link\ndata 11\n/etc/passwd\n'
+    printf 'reset refs/tags/v1.0.0\nfrom refs/heads/main\n\n'
+} | git -C "$REPOS/linked" fast-import --quiet
+expect_command symlink_rejected 1 'symbolic link or submodule' add "$REPOS/linked"
+
+mkdir -p "$GIT_APP/vendor/local"
+printf '[package]\nname = "local"\nversion = "0.1.0"\n' > "$GIT_APP/vendor/local/agnostic.toml"
+printf 'package local\n\npub func V() -> int {\n    return 5\n}\n' > "$GIT_APP/vendor/local/local.agn"
+expect_command add_path 0 "Added 'local'" add --path vendor/local
+expect_state path_is_relative 'grep -q "local = { path = \"vendor/local\" }" agnostic.toml'
+
 exit $fail

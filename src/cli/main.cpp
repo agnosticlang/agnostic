@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
+#include <string_view>
 
 namespace fs = std::filesystem;
 using agn::cli::Options;
@@ -17,13 +18,28 @@ namespace {
 struct Command {
     const char* name;
     int (*run)(const Options&);
+    size_t arguments;
+    std::string_view options;
 };
 
+constexpr std::string_view kBuildOptions = " --backend --target-os -o --locked --offline ";
+
 constexpr Command kCommands[] = {
-    {"init", agn::cli::runInit},
-    {"build", agn::cli::runBuild},
-    {"run", agn::cli::runRun},
+    {"init", agn::cli::runInit, 1, " --lib "},
+    {"build", agn::cli::runBuild, 0, kBuildOptions},
+    {"run", agn::cli::runRun, 0, " --backend --locked --offline -- "},
+    {"add", agn::cli::runAdd, 1, " --as --path --offline "},
+    {"remove", agn::cli::runRemove, 1, " --offline "},
+    {"update", agn::cli::runUpdate, 1, " "},
+    {"fetch", agn::cli::runFetch, 0, " --locked --offline "},
+    {"clean", agn::cli::runClean, 0, " "},
 };
+
+std::string optionName(const std::string& argument) {
+    if (argument == "--llvm" || argument == "--gcc") return "--backend";
+    if (argument.rfind("--output", 0) == 0) return "-o";
+    return argument.substr(0, argument.find('='));
+}
 
 int usageError(const std::string& message) {
     std::cerr << "error: " << message << "\nrun 'agnostic --help' for the list of options\n";
@@ -38,6 +54,17 @@ void printUsage(std::ostream& out) {
         << "  init [--lib] [name]      create a project in the current folder\n"
         << "  build                    build the project\n"
         << "  run [-- arguments]       build the project and run it\n"
+        << "  add <url>[@1.2.0]        add a dependency from a git repository\n"
+        << "  add --path <folder>      add a dependency from a local folder\n"
+        << "  remove <name>            remove a dependency\n"
+        << "  update [name]            raise dependencies to their latest compatible versions\n"
+        << "  fetch                    download dependencies and write agnostic.lock\n"
+        << "  clean                    clear the shared cache\n"
+        << "\n"
+        << "Command options:\n"
+        << "  --as <name>              (add) the name used in 'import'\n"
+        << "  --locked                 fail if agnostic.lock would change\n"
+        << "  --offline                do not use the network\n"
         << "\n"
         << "Options:\n"
         << "  --backend=llvm|gcc       select codegen backend (default: llvm)\n"
@@ -64,7 +91,7 @@ int compileFile(const Options& options, bool compileOnly) {
     if (directory.empty()) directory = ".";
     agn::cli::CompileRequest request;
     request.mainFiles = {file};
-    request.packages = {agn::cli::PackageLayout{"main", directory, {}, false}};
+    request.packages = {agn::cli::PackageLayout{"main", directory, {}, false, {}}};
     request.backend = options.backend;
     request.targetOs = options.targetOs;
     request.compileOnly = compileOnly;
@@ -96,11 +123,20 @@ int main(int argc, char** argv) {
             printUsage(std::cout);
             return 0;
         }
-        else if (arg == "--version") {
+        if (arg == "--version") {
             std::cout << "agnostic " << AGNOSTIC_VERSION << "\n";
             return 0;
         }
-        else if (arg == "--" && command && std::string(command->name) == "run") {
+        if (command && arg.size() > 1 && arg[0] == '-' &&
+            command->options.find(" " + optionName(arg) + " ") == std::string_view::npos) {
+            return usageError("'" + std::string(command->name) + "' has no option '" + arg + "'");
+        }
+        auto value = [&](std::string& out) {
+            if (i + 1 == argc) return false;
+            out = argv[++i];
+            return true;
+        };
+        if (arg == "--" && command) {
             options.programArguments.assign(argv + i + 1, argv + argc);
             break;
         }
@@ -110,10 +146,17 @@ int main(int argc, char** argv) {
         else if (arg == "--llvm") options.backend = "llvm";
         else if (arg == "--gcc") options.backend = "gcc";
         else if (!command && (arg == "-c" || arg == "--compile-only")) compileOnly = true;
-        else if (arg == "--lib" && command && std::string(command->name) == "init") options.library = true;
+        else if (command && arg == "--lib") options.library = true;
+        else if (command && arg == "--locked") options.locked = true;
+        else if (command && arg == "--offline") options.offline = true;
+        else if (command && arg == "--as") {
+            if (!value(options.alias)) return usageError("'--as' needs a name");
+        }
+        else if (command && arg == "--path") {
+            if (!value(options.path)) return usageError("'--path' needs a folder");
+        }
         else if (arg == "-o") {
-            if (i + 1 == argc) return usageError("'-o' needs a path");
-            options.output = argv[++i];
+            if (!value(options.output)) return usageError("'-o' needs a path");
         }
         else if (arg.size() > 1 && arg[0] == '-') return usageError("unknown option '" + arg + "'");
         else options.arguments.push_back(arg);
@@ -134,10 +177,9 @@ int main(int argc, char** argv) {
 
     try {
         if (!command) return compileFile(options, compileOnly);
-        std::string name = command->name;
-        size_t allowed = name == "init" ? 1 : 0;
-        if (options.arguments.size() > allowed) {
-            return usageError("unexpected argument '" + options.arguments[allowed] + "' for '" + name + "'");
+        if (options.arguments.size() > command->arguments) {
+            return usageError("unexpected argument '" + options.arguments[command->arguments] + "' for '" +
+                              command->name + "'");
         }
         return command->run(options);
     } catch (const agn::misc::CompileError& err) {

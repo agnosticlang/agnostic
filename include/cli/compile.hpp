@@ -22,7 +22,7 @@ struct CompileRequest {
 
 void setExecutablePath(const char* argv0);
 
-bool runTool(const std::vector<std::string>& args);
+bool runTool(const std::vector<std::string>& args, const std::string& stdoutFile = "");
 
 int compile(const CompileRequest& request);
 

@@ -17,6 +17,7 @@
 #include <iostream>
 #include <map>
 
+#include <fcntl.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -100,13 +101,20 @@ void setExecutablePath(const char* argv0) {
     if (ec) executable = fs::weakly_canonical(fs::absolute(argv0));
 }
 
-bool runTool(const std::vector<std::string>& args) {
+bool runTool(const std::vector<std::string>& args, const std::string& stdoutFile) {
     std::vector<char*> argv;
     for (auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
     argv.push_back(nullptr);
 
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    if (!stdoutFile.empty()) {
+        posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, stdoutFile.c_str(), O_WRONLY | O_CREAT | O_TRUNC,
+                                         0600);
+    }
     pid_t pid;
-    int err = posix_spawnp(&pid, argv[0], nullptr, nullptr, argv.data(), environ);
+    int err = posix_spawnp(&pid, argv[0], &actions, nullptr, argv.data(), environ);
+    posix_spawn_file_actions_destroy(&actions);
     if (err != 0) {
         std::cerr << "error: could not run '" << args[0] << "': " << std::strerror(err) << "\n";
         return false;

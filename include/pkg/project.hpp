@@ -3,6 +3,7 @@
 #pragma once
 
 #include "pkg/manifest.hpp"
+#include "pkg/store.hpp"
 
 #include <filesystem>
 #include <map>
@@ -14,6 +15,7 @@ namespace agn::pkg {
 struct Package {
     std::filesystem::path root;
     Manifest manifest;
+    std::string git;
     std::map<std::string, size_t> dependencies;
 };
 
@@ -21,8 +23,16 @@ struct Project {
     std::vector<Package> packages;
 };
 
+struct ResolveOptions {
+    FetchOptions fetch;
+    bool locked = false;
+};
+
+std::string normalizeUrl(std::string url);
+
 std::filesystem::path findProjectRoot(const std::filesystem::path& start);
 
-Project loadProject(const std::filesystem::path& root);
+/** Resolves the dependency graph of the project in root, downloads what is missing, and updates the lock file. */
+Project loadProject(const std::filesystem::path& root, const ResolveOptions& options = {});
 
 } // namespace agn::pkg
