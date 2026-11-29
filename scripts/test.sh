@@ -348,6 +348,12 @@ for backend in llvm gcc; do
     expect_limited_run vec "scripts/testdata/vec_test.agn" "$vec_output" "$backend" 8192
 done
 expect_windows_run vec "scripts/testdata/vec_test.agn" "$vec_output"
+
+enum_output="$(printf '0\n132301\nnamed boxy figure empty\nboxynamed boxy\n4\nheld\nheld!\n4\n16\n1\n650006')"
+for backend in llvm gcc; do
+    expect_limited_run enum_data "scripts/testdata/enum_data_test.agn" "$enum_output" "$backend" 8192
+done
+expect_windows_run enum_data "scripts/testdata/enum_data_test.agn" "$enum_output"
 expect_fatal array_oob "scripts/testdata/array_oob_test.agn" "fatal error: index out of range" 2
 expect_fatal div_zero "scripts/testdata/div_zero_test.agn" "fatal error: division by zero" 2
 expect_fatal div_overflow "scripts/testdata/div_overflow_test.agn" "fatal error: integer overflow in division" 2
@@ -553,4 +559,20 @@ expect_reject vec_use_after_move "scripts/testdata/reject/vec_use_after_move.agn
 expect_reject vec_wrong_type "scripts/testdata/reject/vec_wrong_type.agn" "'push' expects a value of type string, got i64"
 expect_reject vec_method "scripts/testdata/reject/vec_method.agn" "a Vec has no method 'add'"
 expect_reject vec_clone_strings "scripts/testdata/reject/vec_clone_strings.agn" "cannot clone a value of type Vec<string>"
+expect_reject enum_borrow_assign "scripts/testdata/reject/enum_borrow_assign.agn" "cannot assign to 'm' while a match arm borrows its data"
+expect_reject enum_borrow_move "scripts/testdata/reject/enum_borrow_move.agn" "cannot move 'm' while a match arm borrows its data"
+expect_reject enum_borrow_replace "scripts/testdata/reject/enum_borrow_replace.agn" "cannot modify 'm' while a match arm borrows its data"
+expect_reject enum_binding_move "scripts/testdata/reject/enum_binding_move.agn" "a match binding only borrows"
+expect_reject enum_binding_assign "scripts/testdata/reject/enum_binding_assign.agn" "use 'match own' to take the data"
+expect_reject enum_use_after_match_own "scripts/testdata/reject/enum_use_after_match_own.agn" "use of moved value 'm'"
+expect_reject enum_missing_arm "scripts/testdata/reject/enum_missing_arm.agn" "match is not exhaustive, missing Msg.Empty"
+expect_reject enum_pattern_count "scripts/testdata/reject/enum_pattern_count.agn" "variant 'Msg.Text' has 1 value(s), the pattern names 2"
+expect_reject enum_argument_count "scripts/testdata/reject/enum_argument_count.agn" "variant 'Msg.Text' takes 1 value(s), got 0"
+expect_reject enum_argument_type "scripts/testdata/reject/enum_argument_type.agn" "variant 'Msg.Text' expects string, got i64"
+expect_reject enum_data_compare "scripts/testdata/reject/enum_data_compare.agn" "cannot be compared with '==' or '!='"
+expect_reject enum_field_access "scripts/testdata/reject/enum_field_access.agn" "'Msg' is an enum, use 'match' to get its data"
+expect_reject enum_struct_literal "scripts/testdata/reject/enum_struct_literal.agn" "'Msg' is an enum, create it as 'Msg.Text'"
+expect_reject enum_contains_itself "scripts/testdata/reject/enum_contains_itself.agn" "enum 'List' contains itself by value (use a Box)"
+expect_reject enum_generic "scripts/testdata/reject/enum_generic.agn" "generic enums are not supported"
+expect_reject match_own_int "scripts/testdata/reject/match_own_int.agn" "'match own' needs an enum with data"
 exit $fail

@@ -89,7 +89,7 @@ ast::Program Parser::parse() {
         if (current().kind == TokenKind::Struct) {
             program.structs.push_back(parseStructDecl());
         } else if (isWord(0, "enum") && peek(1).kind == TokenKind::Identifier) {
-            program.enums.push_back(parseEnumDecl());
+            program.enums.push_back(parseEnumDecl(program.structs));
         } else if (startsConstDecl(0)) {
             program.consts.push_back(parseConstDecl());
             skipNewlines();
@@ -435,25 +435,54 @@ ast::StructDecl Parser::parseStructDecl() {
     return ast::StructDecl{name, typeParams, fields, line, column, ""};
 }
 
-ast::EnumDecl Parser::parseEnumDecl() {
+ast::EnumDecl Parser::parseEnumDecl(std::vector<ast::StructDecl>& dataTypes) {
     advance();
     ast::EnumDecl decl;
     decl.name = current().text;
     decl.line = current().line;
     decl.column = current().column;
     advance();
+    if (current().kind == TokenKind::Less) error("generic enums are not supported");
     skipNewlines();
     expect(TokenKind::LeftBrace);
     skipNewlines();
+    std::vector<ast::Parameter> payload{ast::Parameter{"tag", "i64", false, decl.line, decl.column}};
     while (current().kind != TokenKind::RightBrace) {
         if (current().kind != TokenKind::Identifier) error("expected enum variant name");
-        decl.variants.push_back(current().text);
+        std::string variant = current().text;
+        decl.variants.push_back(variant);
         advance();
+        size_t count = 0;
+        if (current().kind == TokenKind::LeftParen) {
+            advance();
+            skipNewlines();
+            while (current().kind != TokenKind::RightParen) {
+                size_t line = current().line;
+                size_t column = current().column;
+                auto type = tryParseType();
+                if (!type) error("expected a type in the data of variant '" + variant + "'");
+                payload.push_back(
+                    ast::Parameter{variant + "_" + std::to_string(count++), *type, false, line, column});
+                skipNewlines();
+                if (current().kind != TokenKind::Comma) break;
+                advance();
+                skipNewlines();
+            }
+            expect(TokenKind::RightParen);
+            if (count == 0) error("variant '" + variant + "' has empty parentheses, remove them");
+            decl.hasData = true;
+        }
+        decl.payloadSizes.push_back(count);
         if (current().kind == TokenKind::Comma) advance();
         skipNewlines();
     }
     expect(TokenKind::RightBrace);
     skipNewlines();
+    if (decl.hasData) {
+        ast::StructDecl data{decl.name, {}, std::move(payload), decl.line, decl.column, ""};
+        data.isEnum = true;
+        dataTypes.push_back(std::move(data));
+    }
     return decl;
 }
 
@@ -659,6 +688,10 @@ ast::Expression Parser::parseHeaderExpression() {
 ast::Statement Parser::parseMatch() {
     advance();
     ast::MatchStmt match;
+    if (isWord(0, "own") && peek(1).kind != TokenKind::LeftBrace && peek(1).kind != TokenKind::Dot) {
+        advance();
+        match.takes = true;
+    }
     match.subject = parseHeaderExpression();
     skipNewlines();
     expect(TokenKind::LeftBrace);

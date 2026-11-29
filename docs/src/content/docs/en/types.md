@@ -205,7 +205,7 @@ error: mismatched operand types f64 and i64 (convert one side explicitly with 'a
 
 Generic *structs*, resolved at compile time by monomorphization, exist — see [Generic
 structs](/en/structs/#generic-structs). Generic *functions* exist too, via `comptime` parameters instead
-of `<...>` syntax, see [Generic functions](/en/comptime/#generic-functions). [`match`](/en/control-flow/#match) works on enums only; there is no general pattern matching.
+of `<...>` syntax, see [Generic functions](/en/comptime/#generic-functions). [`match`](/en/control-flow/#match) works on enums, integers, and `bool`; there is no general pattern matching.
 
 ## Enums
 
@@ -218,6 +218,51 @@ enum Color {
 An enum is a distinct type with named variants, written as `Color.Red`. Variants can be separated by commas or newlines. The zero value is the first variant. Values of the same enum can be compared with `==` and `!=`. `c as int` gives the position of the variant, starting at 0. There is no conversion from an integer to an enum. Enums declared in a module are visible to the whole program under their own names.
 
 Use [`match`](/en/control-flow/#match) to branch on an enum.
+
+### Variants with data
+
+A variant can hold values of any type. Write their types in parentheses.
+
+```agn
+enum Shape {
+    Circle(f64),
+    Rect(f64, f64),
+    Empty,
+}
+
+func area(s Shape) -> f64 {
+    match s {
+        Shape.Circle(r) {
+            return 3.14 * r * r
+        }
+        Shape.Rect(w, h) {
+            return w * h
+        }
+        Shape.Empty {
+            return 0.0
+        }
+    }
+}
+
+func main() {
+    var shapes Vec<Shape>
+    shapes.push(Shape.Circle(1.0))
+    shapes.push(Shape.Rect(2.0, 3.0))
+    var total f64 = area(shapes[0]) + area(shapes[1]) + area(Shape.Empty)
+}
+```
+
+A value is created with the variant name and its data, `Shape.Rect(2.0, 3.0)`; a moved value is moved in. The data is read only through [`match`](/en/control-flow/#match). The zero value is the first variant with zero data.
+
+If any variant has data, the enum differs from a plain one:
+
+- it cannot be compared with `==` or `!=`, converted with `as int`, or interpolated in a template string;
+- it is a moved type if any of its data is moved, and its data is freed with it;
+- an enum cannot contain itself directly, only through a [`Box`](#box) or a [`Vec`](#vec);
+- it takes as much memory as the data of all its variants together;
+- `clone` works only if all moved data is strings.
+
+Enums cannot be generic.
 
 ## Slices
 

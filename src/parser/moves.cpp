@@ -74,6 +74,14 @@ void TypeChecker::consume(ast::Expression& expr, const Type& type) {
                 return;
             }
         }
+        if (frozen_.count(var->id)) {
+            addError("cannot move '" + ident->name + "' while a match arm borrows its data");
+            return;
+        }
+        if (bindings_.count(var->id)) {
+            addError("cannot move '" + ident->name + "': a match binding only borrows (use clone or 'match own')");
+            return;
+        }
         if (scopeStack_[var->frame].borrowed.count(ident->name)) {
             addError("cannot move '" + ident->name + "': the function does not own this parameter (use clone, or "
                      "declare it 'own')");
@@ -231,7 +239,8 @@ Type TypeChecker::lowerClone(ast::Expression& expr, const Type& type) {
                 auto right = std::make_unique<ast::Expression>(ast::Expression{ast::StringExpr{""}});
                 value = ast::Expression{ast::BinaryExpr{ast::BinaryOp::Concat, std::move(left), std::move(right)}};
             } else if (!isCopyType(fieldType)) {
-                addError("cannot clone '" + type.toString() + "' yet: field '" + fieldName + "' has type " +
+                addError("cannot clone '" + type.toString() + "' yet: " +
+                         (isDataEnum(type) ? std::string("its data") : "field '" + fieldName + "'") + " has type " +
                          fieldType.toString());
                 return type;
             }

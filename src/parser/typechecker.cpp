@@ -361,7 +361,8 @@ void TypeChecker::registerStruct(const ast::StructDecl& decl) {
     for (auto& f : decl.fields) {
         currentLine_ = f.line;
         currentColumn_ = f.column;
-        std::string context = "for field '" + f.name + "' of struct '" + decl.name + "'";
+        std::string context = decl.isEnum ? "in the data of enum '" + decl.name + "'"
+                                          : "for field '" + f.name + "' of struct '" + decl.name + "'";
         fields.emplace_back(f.name, resolveDeclaredType(f.type, context));
         rejectSlice(fields.back().second, "stored in a struct field");
     }
@@ -448,8 +449,22 @@ bool TypeChecker::isReadOnly(const std::string& name) const {
     return false;
 }
 
+bool TypeChecker::isFrozen(const std::string& name) const {
+    auto var = findVar(name);
+    return var && frozen_.count(var->id);
+}
+
 void TypeChecker::requireMutable(const std::string& name, const std::string& action) {
+    if (!name.empty() && isFrozen(name)) {
+        addError("cannot " + action + " '" + name + "' while a match arm borrows its data");
+        return;
+    }
     if (name.empty() || !isReadOnly(name)) return;
+    auto var = findVar(name);
+    if (var && bindings_.count(var->id)) {
+        addError("cannot " + action + " '" + name + "': it is read-only, use 'match own' to take the data");
+        return;
+    }
     addError("cannot " + action + " '" + name + "': it is a read-only parameter (declare it 'mut' or 'own')");
 }
 
@@ -672,7 +687,10 @@ void TypeChecker::registerEnums(const std::vector<ast::EnumDecl>& enums) {
         currentLine_ = decl.line;
         currentColumn_ = decl.column;
         if (decl.variants.empty()) addError("enum '" + decl.name + "' has no variants");
-        if (structs_.count(decl.name) || !enums_.emplace(decl.name, decl.variants).second) {
+        bool added = decl.hasData ? !enums_.count(decl.name) && dataEnums_.emplace(decl.name, decl).second
+                                  : !structs_.count(decl.name) && !dataEnums_.count(decl.name) &&
+                                        enums_.emplace(decl.name, decl.variants).second;
+        if (!added) {
             addError("type '" + decl.name + "' declared more than once");
         }
         for (size_t i = 0; i < decl.variants.size(); i++) {
@@ -716,6 +734,7 @@ static ast::Expression emptySlice(const Type& slice);
 
 bool TypeChecker::checkProgram(ast::Program& program) {
     program_ = &program;
+    std::set<std::string> dataNames;
     for (auto& s : program.structs) {
         currentLine_ = s.line;
         currentColumn_ = s.column;
@@ -723,8 +742,10 @@ bool TypeChecker::checkProgram(ast::Program& program) {
         if (namedType(s.name).kind != TypeKind::Unknown && !structs_.count(s.name)) {
             addError("'" + s.name + "' is a built-in type name");
         }
-        if (!structs_.emplace(s.name, std::vector<std::pair<std::string, Type>>{}).second) {
-            addError("struct '" + s.name + "' declared more than once");
+        bool added = structs_.emplace(s.name, std::vector<std::pair<std::string, Type>>{}).second;
+        bool repeatedEnum = s.isEnum && !dataNames.insert(s.name).second;
+        if (!added && !repeatedEnum) {
+            addError(std::string(s.isEnum ? "type '" : "struct '") + s.name + "' declared more than once");
         }
     }
     currentModulePrefix_.clear();
@@ -736,7 +757,8 @@ bool TypeChecker::checkProgram(ast::Program& program) {
         currentColumn_ = s.column;
         currentModulePrefix_ = s.module;
         if (structContains(s.name, s.name, visited)) {
-            addError("struct '" + s.name + "' contains itself by value (use a Box field)");
+            addError(std::string(s.isEnum ? "enum" : "struct") + " '" + s.name +
+                      "' contains itself by value (use a Box)");
         }
     }
     currentModulePrefix_.clear();
@@ -941,7 +963,7 @@ void TypeChecker::checkStatement(ast::Statement& stmt) {
             }
             return;
         }
-        if (objType.kind != TypeKind::Struct || objType.isSlice()) {
+        if (objType.kind != TypeKind::Struct || objType.isSlice() || isDataEnum(objType)) {
             addError("field assignment requires a struct type, got " + objType.toString());
             return;
         }
@@ -1034,9 +1056,210 @@ std::optional<int64_t> TypeChecker::checkPattern(ast::Expression& pattern, const
     return value;
 }
 
+static std::unique_ptr<ast::Expression> boxed(ast::Expression expr);
+
+Type TypeChecker::constructVariant(ast::Expression& expr, const std::string& name, const std::string& variant,
+                                   std::vector<ast::Expression> arguments) {
+    const ast::EnumDecl& decl = dataEnums_.at(name);
+    Type result{TypeKind::Struct};
+    result.structName = name;
+    auto found = std::find(decl.variants.begin(), decl.variants.end(), variant);
+    if (found == decl.variants.end()) {
+        addError("enum '" + name + "' has no variant '" + variant + "'" + didYouMean(variant, decl.variants));
+        for (auto& argument : arguments) checkExpression(argument);
+        return Type{TypeKind::Unknown};
+    }
+    size_t index = static_cast<size_t>(found - decl.variants.begin());
+    if (arguments.size() != decl.payloadSizes[index]) {
+        addError("variant '" + name + "." + variant + "' takes " + std::to_string(decl.payloadSizes[index]) +
+                  " value(s), got " + std::to_string(arguments.size()));
+        for (auto& argument : arguments) checkExpression(argument);
+        return Type{TypeKind::Unknown};
+    }
+    ast::StructLiteralExpr literal;
+    literal.structName = name;
+    literal.fields.emplace_back("tag", ast::Expression{ast::NumberExpr{static_cast<int64_t>(index)}});
+    for (size_t i = 0; i < arguments.size(); i++) {
+        std::string field = variant + "_" + std::to_string(i);
+        Type expected;
+        for (auto& [fieldName, fieldType] : structs_.at(name)) {
+            if (fieldName == field) expected = fieldType;
+        }
+        if (std::get_if<ast::ArgModeExpr>(&arguments[i].node)) {
+            addError("the data of a variant takes no 'mut' or 'own'");
+            return result;
+        }
+        Type given = checkExpression(arguments[i]);
+        if (!assignable(arguments[i], given, expected)) {
+            addError("variant '" + name + "." + variant + "' expects " + expected.toString() + ", got " +
+                      given.toString() + conversionHint(arguments[i], given, expected));
+        }
+        consume(arguments[i], given);
+        literal.fields.emplace_back(field, std::move(arguments[i]));
+    }
+    expr.node = std::move(literal);
+    return result;
+}
+
+void TypeChecker::checkDataMatch(ast::Statement& stmt, const Type& subject) {
+    auto& match = std::get<ast::MatchStmt>(stmt.node);
+    const ast::EnumDecl& decl = dataEnums_.at(subject.structName);
+    if (match.arms.empty()) {
+        addError("match needs at least one pattern arm");
+        return;
+    }
+    std::string hidden = "__match_" + std::to_string(matchCount_++);
+    std::string root = placeRoot(match.subject);
+    bool borrowsPlace = !match.takes && (!root.empty() || isRawPlace(match.subject));
+    if (!borrowsPlace) consume(match.subject, subject);
+
+    scopeStack_.push_back(ScopeFrame{});
+    declareVar(hidden, subject);
+    std::optional<int> frozen;
+    if (borrowsPlace && !root.empty()) {
+        auto var = findVar(root);
+        if (var && frozen_.insert(var->id).second) frozen = var->id;
+    }
+
+    std::set<size_t> covered;
+    std::vector<size_t> tags;
+    std::vector<std::vector<size_t>> armTags;
+    FlowState beforeArms = flow_;
+    std::vector<FlowState> armStates;
+    for (auto& arm : match.arms) {
+        currentLine_ = arm.line;
+        currentColumn_ = arm.column;
+        std::vector<std::pair<std::string, size_t>> bound;
+        std::string boundVariant;
+        armTags.emplace_back();
+        for (auto& pattern : arm.patterns) {
+            std::string typeName;
+            std::string variant;
+            const std::vector<ast::Expression>* names = nullptr;
+            if (auto* call = std::get_if<ast::MethodCallExpr>(&pattern.node)) {
+                typeName = call->object;
+                variant = call->member;
+                names = &call->args;
+            } else if (auto* field = std::get_if<ast::FieldAccessExpr>(&pattern.node)) {
+                auto* object = std::get_if<ast::IdentifierExpr>(&field->object->node);
+                if (object) typeName = object->name;
+                variant = field->field;
+            }
+            auto found = std::find(decl.variants.begin(), decl.variants.end(), variant);
+            if (typeName != decl.name || found == decl.variants.end()) {
+                addError("match pattern must be a variant of '" + decl.name + "'");
+                continue;
+            }
+            size_t index = static_cast<size_t>(found - decl.variants.begin());
+            if (!covered.insert(index).second) addError("duplicate match pattern");
+            armTags.back().push_back(index);
+            if (!names) continue;
+            if (names->size() != decl.payloadSizes[index]) {
+                addError("variant '" + decl.name + "." + variant + "' has " +
+                          std::to_string(decl.payloadSizes[index]) + " value(s), the pattern names " +
+                          std::to_string(names->size()));
+                continue;
+            }
+            for (size_t i = 0; i < names->size(); i++) {
+                auto* binding = std::get_if<ast::IdentifierExpr>(&(*names)[i].node);
+                if (!binding) {
+                    addError("a match pattern takes names, use '_' to skip a value");
+                } else if (binding->name != "_") {
+                    if (arm.patterns.size() > 1) addError("an arm with several patterns cannot name values");
+                    bound.emplace_back(binding->name, i);
+                    boundVariant = variant;
+                }
+            }
+        }
+
+        flow_ = beforeArms;
+        scopeStack_.push_back(ScopeFrame{});
+        std::vector<ast::Statement> declarations;
+        for (auto& [name, position] : bound) {
+            std::string field = boundVariant + "_" + std::to_string(position);
+            Type type;
+            for (auto& [fieldName, fieldType] : structs_.at(subject.structName)) {
+                if (fieldName == field) type = fieldType;
+            }
+            declareVar(name, type);
+            if (!match.takes) {
+                scopeStack_.back().readOnly.insert(name);
+                scopeStack_.back().borrowed.insert(name);
+                bindings_.insert(scopeStack_.back().ids.at(name));
+            }
+            ast::Expression value{ast::FieldAccessExpr{
+                boxed(ast::Expression{ast::IdentifierExpr{hidden}}), field}};
+            if (match.takes) value = ast::Expression{ast::MoveExpr{boxed(std::move(value))}};
+            declarations.push_back(ast::Statement{
+                ast::VarDeclStmt{name, type.toString(), std::move(value), !match.takes}, arm.line, arm.column});
+        }
+        checkBlock(arm.body);
+        scopeStack_.pop_back();
+        armStates.push_back(flow_);
+        arm.body.insert(arm.body.begin(), std::make_move_iterator(declarations.begin()),
+                        std::make_move_iterator(declarations.end()));
+    }
+    if (match.elseBody) {
+        flow_ = beforeArms;
+        checkBlock(*match.elseBody);
+        armStates.push_back(flow_);
+    }
+    flow_ = mergeBranches(armStates, beforeArms);
+    scopeStack_.pop_back();
+    if (frozen) frozen_.erase(*frozen);
+
+    currentLine_ = stmt.line;
+    currentColumn_ = stmt.column;
+    if (!match.elseBody) {
+        std::string missing;
+        for (size_t i = 0; i < decl.variants.size(); i++) {
+            if (covered.count(i)) continue;
+            missing += (missing.empty() ? "" : ", ") + decl.name + "." + decl.variants[i];
+        }
+        if (!missing.empty()) addError("match is not exhaustive, missing " + missing + " (or add 'else')");
+    }
+    if (!errors_.empty()) return;
+
+    std::vector<ast::Statement> tail;
+    size_t last = match.arms.size();
+    if (match.elseBody) tail = std::move(*match.elseBody);
+    else tail = std::move(match.arms[--last].body);
+    for (size_t i = last; i-- > 0;) {
+        auto& arm = match.arms[i];
+        std::optional<ast::Expression> condition;
+        for (size_t tag : armTags[i]) {
+            ast::Expression stored{ast::FieldAccessExpr{boxed(ast::Expression{ast::IdentifierExpr{hidden}}), "tag"}};
+            ast::Expression equal{ast::BinaryExpr{
+                ast::BinaryOp::Equal, boxed(std::move(stored)),
+                boxed(ast::Expression{ast::NumberExpr{static_cast<int64_t>(tag)}})}};
+            if (!condition) {
+                condition = std::move(equal);
+                continue;
+            }
+            condition = ast::Expression{
+                ast::BinaryExpr{ast::BinaryOp::Or, boxed(std::move(*condition)), boxed(std::move(equal))}};
+        }
+        ast::Statement branch{ast::IfStmt{std::move(*condition), std::move(arm.body), std::move(tail)},
+                              arm.line, arm.column};
+        tail.clear();
+        tail.push_back(std::move(branch));
+    }
+    std::vector<ast::Statement> lowered;
+    lowered.push_back(ast::Statement{
+        ast::VarDeclStmt{hidden, subject.toString(), std::move(match.subject), borrowsPlace}, stmt.line,
+        stmt.column});
+    for (auto& s : tail) lowered.push_back(std::move(s));
+    stmt.node = ast::IfStmt{ast::Expression{ast::BoolExpr{true}}, std::move(lowered), std::nullopt};
+}
+
 void TypeChecker::checkMatch(ast::Statement& stmt) {
     auto& match = std::get<ast::MatchStmt>(stmt.node);
     Type subject = checkExpression(match.subject);
+    if (isDataEnum(subject)) {
+        checkDataMatch(stmt, subject);
+        return;
+    }
+    if (match.takes) addError("'match own' needs an enum with data, got " + subject.toString());
     bool isEnum = subject.kind == TypeKind::Enum;
     bool isBool = subject.kind == TypeKind::Bool;
     if (!isEnum && !isBool && !(subject.isInteger())) {
@@ -1834,6 +2057,12 @@ Type TypeChecker::checkExpressionNode(ast::Expression& expr) {
     }
 
     if (auto* n = std::get_if<ast::MethodCallExpr>(&expr.node)) {
+        if (!n->receiver && dataEnums_.count(n->object) && !lookupVar(n->object)) {
+            std::string name = n->object;
+            std::string variant = n->member;
+            std::vector<ast::Expression> arguments = std::move(n->args);
+            return constructVariant(expr, name, variant, std::move(arguments));
+        }
         std::optional<Type> localType;
         std::string receiverRoot = n->object;
         if (n->receiver) {
@@ -2027,6 +2256,11 @@ Type TypeChecker::checkExpressionNode(ast::Expression& expr) {
 
     if (auto* n = std::get_if<ast::FieldAccessExpr>(&expr.node)) {
         auto* typeName = std::get_if<ast::IdentifierExpr>(&n->object->node);
+        if (typeName && dataEnums_.count(typeName->name) && !lookupVar(typeName->name)) {
+            std::string name = typeName->name;
+            std::string variant = n->field;
+            return constructVariant(expr, name, variant, {});
+        }
         if (typeName && enums_.count(typeName->name) && !lookupVar(typeName->name)) {
             std::string enumName = typeName->name;
             auto& variants = enums_.at(enumName);
@@ -2066,6 +2300,10 @@ Type TypeChecker::checkExpressionNode(ast::Expression& expr) {
             addError("field access requires a struct type, got " + objType.toString());
             return Type{TypeKind::Unknown};
         }
+        if (isDataEnum(objType)) {
+            addError("'" + objType.structName + "' is an enum, use 'match' to get its data");
+            return Type{TypeKind::Unknown};
+        }
         if (objType.isSlice()) {
             if (n->field == "len") return Type{TypeKind::I64};
             addError("a slice has only the 'len' field, not '" + n->field + "'");
@@ -2086,6 +2324,12 @@ Type TypeChecker::checkExpressionNode(ast::Expression& expr) {
     }
 
     if (auto* n = std::get_if<ast::StructLiteralExpr>(&expr.node)) {
+        if (dataEnums_.count(n->structName)) {
+            addError("'" + n->structName + "' is an enum, create it as '" + n->structName + "." +
+                      dataEnums_.at(n->structName).variants.front() + "'");
+            for (auto& [fname, fexpr] : n->fields) { (void)fname; checkExpression(fexpr); }
+            return Type{TypeKind::Unknown};
+        }
         if (!structs_.count(n->structName)) {
             addError("struct '" + n->structName + "' not declared" + didYouMean(n->structName, structNames()));
             for (auto& [fname, fexpr] : n->fields) { (void)fname; checkExpression(fexpr); }

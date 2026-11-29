@@ -1604,6 +1604,11 @@ struct Codegen::Impl {
 
     void genStatementNode(ast::Statement& stmt) {
         if (auto* n = std::get_if<ast::VarDeclStmt>(&stmt.node)) {
+            if (n->borrows) {
+                Type type = checker.resolveTypeString(n->varType);
+                locals[n->name] = LocalVar{genAddress(*n->value).value, type};
+                return;
+            }
             Type declared = n->varType.empty() ? Type{TypeKind::Unknown} : checker.resolveTypeString(n->varType);
             if (n->value) {
                 auto val = genExpr(*n->value);

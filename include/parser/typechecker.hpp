@@ -107,6 +107,13 @@ private:
     void checkBlock(std::vector<ast::Statement>& body);
     void checkComptimeBody(std::vector<ast::Statement>& body);
     void checkMatch(ast::Statement& stmt);
+    void checkDataMatch(ast::Statement& stmt, const Type& subject);
+    Type constructVariant(ast::Expression& expr, const std::string& name, const std::string& variant,
+                          std::vector<ast::Expression> arguments);
+    bool isDataEnum(const Type& type) const {
+        return type.kind == TypeKind::Struct && !type.isSlice() && dataEnums_.count(type.structName);
+    }
+    bool isFrozen(const std::string& name) const;
     std::optional<int64_t> checkPattern(ast::Expression& pattern, const Type& subject);
     size_t matchCount_ = 0;
     Type checkExpression(ast::Expression& expr);
@@ -210,6 +217,9 @@ private:
     std::unordered_map<std::string, std::vector<std::pair<std::string, Type>>> structs_;
     std::unordered_map<std::string, FunctionSignature> functions_;
     std::unordered_map<std::string, std::vector<std::string>> enums_;
+    std::unordered_map<std::string, ast::EnumDecl> dataEnums_;
+    std::set<int> frozen_;
+    std::set<int> bindings_;
     bool enumsLowered_ = false;
     std::vector<std::string> moduleNames_;
     std::vector<ScopeFrame> scopeStack_;

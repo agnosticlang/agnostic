@@ -209,6 +209,7 @@ struct VarDeclStmt {
     std::string name;
     std::string varType;
     std::optional<Expression> value;
+    bool borrows = false;
 };
 
 struct ConstDecl {
@@ -268,6 +269,7 @@ struct MatchStmt {
     Expression subject;
     std::vector<MatchArm> arms;
     std::optional<std::vector<Statement>> elseBody;
+    bool takes = false;
 };
 
 struct Statement {
@@ -304,11 +306,14 @@ struct StructDecl {
     size_t line = 0;
     size_t column = 0;
     std::string module;
+    bool isEnum = false;
 };
 
 struct EnumDecl {
     std::string name;
     std::vector<std::string> variants;
+    std::vector<size_t> payloadSizes;
+    bool hasData = false;
     size_t line = 0;
     size_t column = 0;
 };

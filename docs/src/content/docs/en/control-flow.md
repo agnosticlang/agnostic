@@ -85,3 +85,31 @@ match color {
 ```
 
 `match` branches on an enum, integer, or bool value. A pattern is an enum variant, an integer literal or constant, or `true` or `false`. One arm can list several patterns separated by commas. Only the matching arm runs. A match must be exhaustive: it needs every enum variant or both bool values, or an `else` arm. Matching an integer always needs `else`. A repeated pattern is an error. `break` and `continue` inside an arm apply to the enclosing loop. `match` does not bind the fields of `Result` or `Option`.
+
+### Enum data
+
+For an [enum with data](/en/types/#variants-with-data), a pattern can name the values of a variant: `Shape.Rect(w, h)`. `_` skips a value, and a pattern without parentheses ignores all of them. An arm with several patterns cannot name values.
+
+The names borrow the data. They are read-only, and moved data cannot be moved out of them; use `clone`. While the arms run, the variable that holds the matched value cannot be assigned, modified, or moved. This covers the whole variable: in `match store.items[0]` it is `store`.
+
+`match own` takes the value instead. The names own their data and can be changed and moved, and the data that is not named is freed. The matched variable cannot be used afterwards.
+
+```agn
+enum Message {
+    Text(string),
+    Quit,
+}
+
+func text(m own Message) -> string {
+    match own m {
+        Message.Text(value) {
+            return value
+        }
+        Message.Quit {
+            return ""
+        }
+    }
+}
+```
+
+A field or an element cannot be taken by `match own`; use `match own replace(mut place, value)`.

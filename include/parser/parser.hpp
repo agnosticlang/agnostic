@@ -37,7 +37,7 @@ private:
     ast::ConstDecl parseConstDecl();
     ast::Function parseFunction();
     ast::StructDecl parseStructDecl();
-    ast::EnumDecl parseEnumDecl();
+    ast::EnumDecl parseEnumDecl(std::vector<ast::StructDecl>& dataTypes);
     std::vector<ast::Parameter> parseParamList();
     ast::ParamMode parseParamMode();
     std::vector<ast::Expression> parseArgList();

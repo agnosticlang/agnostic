@@ -310,6 +310,7 @@ ast::Statement cloneStmt(const ast::Statement& s) {
             } else if constexpr (std::is_same_v<T, ast::MatchStmt>) {
                 ast::MatchStmt copy;
                 copy.subject = cloneExpr(node.subject);
+                copy.takes = node.takes;
                 for (auto& arm : node.arms) {
                     copy.arms.push_back(
                         ast::MatchArm{cloneExprs(arm.patterns), cloneStmts(arm.body), arm.line, arm.column});

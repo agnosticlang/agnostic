@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+enum Msg { Text(string), Empty }
+
+func main() {
+    var m = Msg.Text("a" ++ "b")
+    match m {
+        Msg.Text(a, c) {}
+        else {}
+    }
+}

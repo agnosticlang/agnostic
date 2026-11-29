@@ -1791,6 +1791,13 @@ struct GccBackend::Impl {
 
     void genStatementNode(ast::Statement& stmt) {
         if (auto* n = std::get_if<ast::VarDeclStmt>(&stmt.node)) {
+            if (n->borrows) {
+                Type type = checker.resolveTypeString(n->varType);
+                auto* pointerType = gcc_jit_type_get_pointer(gccType(type));
+                auto* address = materialize(bitcast(genAddress(*n->value).value, pointerType), pointerType);
+                locals[n->name] = LocalVar{nullptr, address, type};
+                return;
+            }
             Type declared = n->varType.empty() ? Type{TypeKind::Unknown} : checker.resolveTypeString(n->varType);
             if (n->value) {
                 auto val = genExpr(*n->value);

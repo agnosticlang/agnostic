@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+import "string"
+
+enum Color { Red, Green }
+
+enum Shape {
+    Circle(int),
+    Rect(int, int),
+    Named(string, Color),
+    Empty
+}
+
+enum Expr {
+    Num(int)
+    Add(Box<Expr>, Box<Expr>)
+    List(Vec<Expr>)
+}
+
+struct Holder {
+    shape Shape
+    count int
+}
+
+func area(s Shape) -> int {
+    match s {
+        Shape.Circle(r) { return 3 * r * r }
+        Shape.Rect(w, h) { return w * h }
+        Shape.Named(name, color) { return string.len(name) * 100 + color as int }
+        Shape.Empty { return 0 }
+    }
+}
+
+func (s Shape) describe() -> string {
+    match s {
+        Shape.Named(name, _) { return "named " ++ name }
+        Shape.Circle, Shape.Rect { return "figure" }
+        else { return "empty" }
+    }
+}
+
+func eval(e Expr) -> int {
+    match e {
+        Expr.Num(n) { return n }
+        Expr.Add(a, b) { return eval(a.value) + eval(b.value) }
+        Expr.List(items) {
+            var total int = 0
+            var i int = 0
+            for i < items.len {
+                total += eval(items[i])
+                i += 1
+            }
+            return total
+        }
+    }
+}
+
+func num(n int) -> Expr {
+    return Expr.Num(n)
+}
+
+func add(a own Expr, b own Expr) -> Expr {
+    return Expr.Add(box(a), box(b))
+}
+
+func nameOf(s own Shape) -> string {
+    match own s {
+        Shape.Named(name, _) { return name }
+        else { return "?" }
+    }
+}
+
+func make(n int) -> Shape {
+    if n % 3 == 0 {
+        return Shape.Named("n" ++ "m", Color.Green)
+    }
+    if n % 3 == 1 {
+        return Shape.Rect(n, 2)
+    }
+    return Shape.Empty
+}
+
+func main() {
+    var zero Shape
+    stdio.Println(area(zero))
+    stdio.Println(area(Shape.Circle(2)) * 10000 + area(Shape.Rect(3, 4)) * 1000 + area(Shape.Named("ab" ++ "c", Color.Green)))
+    var s = Shape.Named("box" ++ "y", Color.Red)
+    stdio.PrintlnStr(s.describe() ++ " " ++ make(1).describe() ++ " " ++ make(2).describe())
+    var cloned = clone(s)
+    stdio.PrintlnStr(nameOf(own s) ++ cloned.describe())
+
+    var h Holder
+    h.shape = Shape.Named("held" ++ "", Color.Red)
+    match h.shape {
+        Shape.Named(name, color) {
+            stdio.Println(string.len(name))
+            stdio.PrintlnStr(name)
+        }
+        else {}
+    }
+    match own replace(mut h.shape, Shape.Empty) {
+        Shape.Named(name, _) {
+            var kept string = name
+            name = kept ++ "!"
+            stdio.PrintlnStr(name)
+        }
+        else {}
+    }
+    h.count = 4
+    stdio.Println(area(h.shape) + h.count)
+
+    var tree = add(num(1), add(num(2), num(3)))
+    var items Vec<Expr>
+    items.push(tree)
+    items.push(num(10))
+    var all = Expr.List(items)
+    stdio.Println(eval(all))
+    match all {
+        Expr.List(list) {
+            match list[0] {
+                Expr.Add(a, _) { stdio.Println(eval(a.value)) }
+                else {}
+            }
+        }
+        else {}
+    }
+
+    var shapes Vec<Shape>
+    var round int = 0
+    var checksum int = 0
+    for round < 100000 {
+        shapes.push(make(round))
+        shapes.push(Shape.Named("x" ++ "y", Color.Red))
+        match shapes[0] {
+            Shape.Named(name, _) { checksum += string.len(name) }
+            else { checksum += 1 }
+        }
+        match own make(round) {
+            Shape.Named(name, _) {
+                var taken = name
+                checksum += string.len(taken)
+            }
+            Shape.Rect(w, _) { checksum += w % 2 }
+            else {}
+        }
+        match own shapes.pop() {
+            Shape.Named(_, _) {}
+            else {}
+        }
+        match make(round) {
+            Shape.Named(name, _) { checksum += string.len(name) }
+            else {}
+        }
+        var last = shapes.pop()
+        checksum += area(last) % 7
+        var e = add(num(round), Expr.List(Vec_of(3)))
+        if round % 2 == 0 {
+            match own e {
+                Expr.Add(a, _) { checksum += eval(a.value) % 5 }
+                else {}
+            }
+        }
+        var held Holder
+        held.shape = make(round)
+        held.shape = make(round + 1)
+        round += 1
+    }
+    stdio.Println(checksum)
+}
+
+func Vec_of(n int) -> Vec<Expr> {
+    var v Vec<Expr>
+    var i int = 0
+    for i < n {
+        v.push(add(num(i), num(i)))
+        i += 1
+    }
+    return v
+}
