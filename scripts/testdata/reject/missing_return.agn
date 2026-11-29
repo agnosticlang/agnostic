@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+func f(x int) -> int {
+    if x > 0 {
+        return 1
+    }
+}
+
+func main() {
+    stdio.Println(f(0))
+}

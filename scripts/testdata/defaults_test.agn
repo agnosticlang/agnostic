@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+import "string"
+
+enum Color {
+    Red
+    Green
+}
+
+struct Named {
+    name string
+    id int
+}
+
+func flag(b bool) {
+    if b {
+        stdio.Println(1)
+    } else {
+        stdio.Println(0)
+    }
+}
+
+func pick(c Color) -> int {
+    match c {
+        Color.Red {
+            return 1
+        }
+        Color.Green {
+            return 2
+        }
+    }
+}
+
+func forever() -> int {
+    for {
+        return 3
+    }
+}
+
+func main() {
+    var a string = "a" ++ "b"
+    flag(a == "ab")
+    flag(a != "ab")
+    flag(a < "b")
+    flag(a >= "ab")
+    flag("abc" > a)
+
+    var empty string
+    flag(empty == "")
+    stdio.Println(string.len(empty))
+    var item Named
+    stdio.Println(string.len(item.name))
+    var partial Named = Named{id: 1}
+    flag(partial.name == "")
+    var names [3]string
+    stdio.PrintlnStr("[$(names[2])]")
+
+    var f f64 = 1.5
+    var big u64 = 9223372036854775807
+    big = big + 2
+    var yes bool = true
+    stdio.PrintlnStr("$(f) $(yes) $(!yes) $(big)")
+
+    var arr [4]int
+    var i u8 = 3
+    arr[i] = 7
+    stdio.Println(arr[i] / 2 + arr[3] % 4)
+    stdio.Println(pick(Color.Green) + forever())
+}

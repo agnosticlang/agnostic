@@ -404,6 +404,71 @@ struct Codegen::Impl {
         builder.CreateCall(fn, {address});
     }
 
+    bool containsString(const Type& type) {
+        if (type.kind == TypeKind::String) return true;
+        if (type.kind == TypeKind::Array) return containsString(*type.elementType);
+        if (type.kind != TypeKind::Struct) return false;
+        auto found = checker.structs().find(type.structName);
+        if (found == checker.structs().end()) return false;
+        for (auto& field : found->second) {
+            if (containsString(field.second)) return true;
+        }
+        return false;
+    }
+
+    void initStrings(llvm::Value* address, const Type& type) {
+        if (!containsString(type)) return;
+        if (type.kind == TypeKind::String) {
+            builder.CreateStore(getStringLiteral(""), address);
+        } else if (type.kind == TypeKind::Struct) {
+            auto& fields = checker.structs().at(type.structName);
+            for (size_t i = 0; i < fields.size(); i++) {
+                initStrings(builder.CreateStructGEP(structTypes.at(type.structName), address, unsigned(i)),
+                            fields[i].second);
+            }
+        } else {
+            auto* counter = entryAlloca(i64Ty, "i");
+            builder.CreateStore(llvm::ConstantInt::get(i64Ty, 0), counter);
+            auto* condBB = llvm::BasicBlock::Create(ctx, "initcond", curFn);
+            auto* bodyBB = llvm::BasicBlock::Create(ctx, "initbody", curFn);
+            auto* endBB = llvm::BasicBlock::Create(ctx, "initend", curFn);
+            builder.CreateBr(condBB);
+            builder.SetInsertPoint(condBB);
+            auto* index = builder.CreateLoad(i64Ty, counter);
+            builder.CreateCondBr(builder.CreateICmpSLT(index, llvm::ConstantInt::get(i64Ty, type.arraySize)), bodyBB,
+                                 endBB);
+            builder.SetInsertPoint(bodyBB);
+            initStrings(builder.CreateGEP(llvmType(*type.elementType), address, {index}), *type.elementType);
+            builder.CreateStore(builder.CreateAdd(index, llvm::ConstantInt::get(i64Ty, 1)), counter);
+            builder.CreateBr(condBB);
+            builder.SetInsertPoint(endBB);
+        }
+    }
+
+    void defaultValue(llvm::Value* address, const Type& type) {
+        zeroMemory(address, type);
+        initStrings(address, type);
+    }
+
+    llvm::Value* checkedIndex(const TypedValue& index, size_t length) {
+        auto* checkTy = llvm::FunctionType::get(i64Ty, {i64Ty, i64Ty}, false);
+        return builder.CreateCall(getRtFn("agn_rt_check_index", checkTy),
+                                  {toI64(index), llvm::ConstantInt::get(i64Ty, length)});
+    }
+
+    void checkDivision(llvm::Value* dividend, llvm::Value* divisor, bool isUnsigned) {
+        auto* type = llvm::cast<llvm::IntegerType>(divisor->getType());
+        auto* zero = builder.CreateICmpEQ(divisor, llvm::ConstantInt::get(type, 0));
+        llvm::Value* overflows = llvm::ConstantInt::getFalse(ctx);
+        if (!isUnsigned) {
+            auto* minimum = llvm::ConstantInt::get(ctx, llvm::APInt::getSignedMinValue(type->getBitWidth()));
+            overflows = builder.CreateAnd(builder.CreateICmpEQ(dividend, minimum),
+                                          builder.CreateICmpEQ(divisor, llvm::ConstantInt::getSigned(type, -1)));
+        }
+        callRuntime("agn_rt_check_division", {i64Ty, i64Ty},
+                    {builder.CreateZExt(zero, i64Ty), builder.CreateZExt(overflows, i64Ty)});
+    }
+
     void zeroMemory(llvm::Value* address, const Type& type) {
         callRuntime("agn_rt_memzero", {ptrTy, i64Ty}, {address, llvm::ConstantInt::get(i64Ty, typeSize(type))});
     }
@@ -909,6 +974,8 @@ struct Codegen::Impl {
             llvm::Value* len;
             int64_t width = 0;
             bool padZero = false, hex = false, upper = false;
+            bool isFloat = false, isUnsigned = false;
+            int64_t precision = 6;
         };
         auto* strlenTy = llvm::FunctionType::get(i64Ty, {ptrTy}, false);
         std::vector<Piece> pieces;
@@ -930,7 +997,24 @@ struct Codegen::Impl {
                 continue;
             }
 
+            if (val.type.kind == TypeKind::Bool) {
+                auto* text = builder.CreateSelect(toCond(val), getStringLiteral("true"), getStringLiteral("false"));
+                auto* len = builder.CreateCall(getRtFn("agn_rt_strlen", strlenTy), {text});
+                pieces.push_back(Piece{text, len});
+                total = builder.CreateAdd(total, len);
+                continue;
+            }
+            if (val.type.kind == TypeKind::F64) {
+                Piece piece{val.value, nullptr};
+                piece.isFloat = true;
+                if (e->format && e->format->precision) piece.precision = int64_t(*e->format->precision);
+                total = builder.CreateAdd(total, llvm::ConstantInt::get(i64Ty, 48 + piece.precision));
+                pieces.push_back(piece);
+                continue;
+            }
+
             Piece piece{toI64(val), nullptr};
+            piece.isUnsigned = val.type.kind == TypeKind::U64;
             if (e->format) {
                 piece.width = static_cast<int64_t>(e->format->width.value_or(0));
                 piece.padZero = e->format->padding == '0';
@@ -952,13 +1036,18 @@ struct Codegen::Impl {
             llvm::Value* written = piece.len;
             if (piece.len) {
                 builder.CreateCall(getRtFn("agn_rt_memcpy", memcpyTy), {dest, piece.value, piece.len});
+            } else if (piece.isFloat) {
+                auto* floatTy = llvm::FunctionType::get(i64Ty, {ptrTy, doubleTy, i64Ty}, false);
+                written = builder.CreateCall(getRtFn("agn_rt_format_float", floatTy),
+                                             {dest, piece.value, llvm::ConstantInt::get(i64Ty, piece.precision)});
             } else if (piece.hex) {
                 written = builder.CreateCall(getRtFn("agn_rt_format_hex", hexTy),
                                              {dest, piece.value, llvm::ConstantInt::get(i64Ty, piece.width),
                                               llvm::ConstantInt::get(i64Ty, piece.padZero ? 1 : 0),
                                               llvm::ConstantInt::get(i64Ty, piece.upper ? 1 : 0)});
             } else {
-                written = builder.CreateCall(getRtFn("agn_rt_format_int", intTy),
+                const char* formatter = piece.isUnsigned ? "agn_rt_format_uint" : "agn_rt_format_int";
+                written = builder.CreateCall(getRtFn(formatter, intTy),
                                              {dest, piece.value, llvm::ConstantInt::get(i64Ty, piece.width),
                                               llvm::ConstantInt::get(i64Ty, piece.padZero ? 1 : 0)});
             }
@@ -1005,7 +1094,7 @@ struct Codegen::Impl {
         }
         if (auto* access = std::get_if<ast::ArrayAccessExpr>(&expr.node)) {
             auto& lv = locals.at(access->name);
-            auto* index = toI64(genExpr(*access->index));
+            auto* index = checkedIndex(genExpr(*access->index), lv.type.arraySize);
             auto* element = builder.CreateGEP(llvmType(lv.type), lv.addr, {llvm::ConstantInt::get(i64Ty, 0), index});
             return pointerTo(element, *lv.type.elementType);
         }
@@ -1109,6 +1198,13 @@ struct Codegen::Impl {
             auto l = genExpr(*n->left);
             auto r = genExpr(*n->right);
 
+            if (l.type.kind == TypeKind::String && r.type.kind == TypeKind::String) {
+                auto* compareTy = llvm::FunctionType::get(i64Ty, {ptrTy, ptrTy}, false);
+                auto* order = builder.CreateCall(getRtFn("agn_rt_strcmp", compareTy), {l.value, r.value});
+                l = TypedValue{order, Type{TypeKind::I64}};
+                r = TypedValue{llvm::ConstantInt::get(i64Ty, 0), Type{TypeKind::I64}};
+            }
+
             if (l.type.isFloat() || r.type.isFloat()) {
                 llvm::Value* lv = coerceValue(l, Type{TypeKind::F64});
                 llvm::Value* rv = coerceValue(r, Type{TypeKind::F64});
@@ -1155,8 +1251,10 @@ struct Codegen::Impl {
                 case ast::BinaryOp::Sub: return TypedValue{builder.CreateSub(lv, rv), resultType};
                 case ast::BinaryOp::Mul: return TypedValue{builder.CreateMul(lv, rv), resultType};
                 case ast::BinaryOp::Div:
+                    checkDivision(lv, rv, bothUnsigned);
                     return TypedValue{bothUnsigned ? builder.CreateUDiv(lv, rv) : builder.CreateSDiv(lv, rv), resultType};
                 case ast::BinaryOp::Mod:
+                    checkDivision(lv, rv, bothUnsigned);
                     return TypedValue{bothUnsigned ? builder.CreateURem(lv, rv) : builder.CreateSRem(lv, rv), resultType};
                 case ast::BinaryOp::BitAnd: return TypedValue{builder.CreateAnd(lv, rv), resultType};
                 case ast::BinaryOp::BitOr: return TypedValue{builder.CreateOr(lv, rv), resultType};
@@ -1205,7 +1303,8 @@ struct Codegen::Impl {
             auto& lv = locals.at(n->name);
             auto idx = genExpr(*n->index);
             auto* arrTy = llvmType(lv.type);
-            auto* elemPtr = builder.CreateGEP(arrTy, lv.addr, {llvm::ConstantInt::get(i64Ty, 0), toI64(idx)});
+            auto* elemPtr = builder.CreateGEP(arrTy, lv.addr,
+                                              {llvm::ConstantInt::get(i64Ty, 0), checkedIndex(idx, lv.type.arraySize)});
             auto* loaded = builder.CreateLoad(llvmType(*lv.type.elementType), elemPtr);
             return TypedValue{loaded, *lv.type.elementType};
         }
@@ -1241,7 +1340,14 @@ struct Codegen::Impl {
         if (auto* n = std::get_if<ast::StructLiteralExpr>(&expr.node)) {
             auto& fields = checker.structs().at(n->structName);
             auto* structTy = structTypes.at(n->structName);
+            Type literalType{TypeKind::Struct};
+            literalType.structName = n->structName;
             llvm::Value* agg = llvm::Constant::getNullValue(structTy);
+            if (n->fields.size() < fields.size() && containsString(literalType)) {
+                auto* initial = entryAlloca(structTy, "defaults");
+                defaultValue(initial, literalType);
+                agg = builder.CreateLoad(structTy, initial);
+            }
             for (auto& [fname, fexpr] : n->fields) {
                 for (size_t i = 0; i < fields.size(); i++) {
                     if (fields[i].first == fname) {
@@ -1289,6 +1395,7 @@ struct Codegen::Impl {
 
         auto& lv = locals.at(name);
         auto* closurePtr = lv.addr ? builder.CreateLoad(ptrTy, lv.addr) : nullptr;
+        callRuntime("agn_rt_check_function", {ptrTy}, {closurePtr});
         auto* codePtr = builder.CreateLoad(ptrTy, closurePtr);
         std::vector<llvm::Type*> llvmParams{ptrTy};
         for (auto& pt : lv.type.paramTypes) llvmParams.push_back(llvmType(pt));
@@ -1323,6 +1430,7 @@ struct Codegen::Impl {
             unsigned index = unsigned(fieldIt - fields.begin());
             auto* fieldPtr = builder.CreateStructGEP(structTy, local.addr, index);
             auto* closurePtr = builder.CreateLoad(ptrTy, fieldPtr);
+            callRuntime("agn_rt_check_function", {ptrTy}, {closurePtr});
             auto* codePtr = builder.CreateLoad(ptrTy, closurePtr);
             std::vector<llvm::Type*> llvmParams{ptrTy};
             for (auto& pt : fieldType.paramTypes) llvmParams.push_back(llvmType(pt));
@@ -1381,7 +1489,7 @@ struct Codegen::Impl {
                 ownSlot(slot, finalType);
             } else {
                 auto* slot = entryAlloca(llvmType(declared), n->name);
-                zeroMemory(slot, declared);
+                defaultValue(slot, declared);
                 locals[n->name] = LocalVar{slot, declared};
                 ownSlot(slot, declared);
             }
@@ -1393,7 +1501,7 @@ struct Codegen::Impl {
             arr.elementType = std::make_shared<Type>(elem);
             arr.arraySize = n->size;
             auto* slot = entryAlloca(llvmType(arr), n->name);
-            zeroMemory(slot, arr);
+            defaultValue(slot, arr);
             locals[n->name] = LocalVar{slot, arr};
             ownSlot(slot, arr);
             return;
@@ -1411,7 +1519,8 @@ struct Codegen::Impl {
             auto idx = genExpr(n->index);
             auto val = genExpr(n->value);
             auto* arrTy = llvmType(lv.type);
-            auto* elemPtr = builder.CreateGEP(arrTy, lv.addr, {llvm::ConstantInt::get(i64Ty, 0), toI64(idx)});
+            auto* elemPtr = builder.CreateGEP(arrTy, lv.addr,
+                                              {llvm::ConstantInt::get(i64Ty, 0), checkedIndex(idx, lv.type.arraySize)});
             auto* toStore = coerceValue(val, *lv.type.elementType);
             emitDrop(elemPtr, *lv.type.elementType);
             builder.CreateStore(toStore, elemPtr);

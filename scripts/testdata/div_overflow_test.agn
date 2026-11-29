@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+func main() {
+    var minimum i32 = -2147483648
+    var minus i32 = -1
+    stdio.Println((minimum / minus) as int)
+}

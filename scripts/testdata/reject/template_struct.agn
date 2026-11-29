@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+struct P {
+    v int
+}
+
+func main() {
+    var p P = P{v: 1}
+    stdio.PrintlnStr("$(p)")
+}

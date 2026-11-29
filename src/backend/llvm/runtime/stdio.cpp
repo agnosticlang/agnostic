@@ -67,6 +67,22 @@ extern "C" uint64_t agn_rt_format_int(char* buf, int64_t value, int64_t width, i
     return static_cast<uint64_t>(out);
 }
 
+extern "C" uint64_t agn_rt_format_uint(char* buf, uint64_t value, int64_t width, int64_t padZero) {
+    char tmp[24];
+    int pos = 24;
+    do {
+        tmp[--pos] = static_cast<char>('0' + (value % 10));
+        value /= 10;
+    } while (value > 0);
+
+    int64_t len = 24 - pos;
+    int64_t padCount = width > len ? width - len : 0;
+    int64_t out = 0;
+    for (int64_t i = 0; i < padCount; i++) buf[out++] = padZero ? '0' : ' ';
+    for (int i = pos; i < 24; i++) buf[out++] = tmp[i];
+    return static_cast<uint64_t>(out);
+}
+
 extern "C" uint64_t agn_rt_format_hex(char* buf, uint64_t value, int64_t width, int64_t padZero, int64_t upper) {
     char tmp[16];
     int pos = 16;

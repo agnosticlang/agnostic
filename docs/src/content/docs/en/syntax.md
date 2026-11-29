@@ -87,6 +87,8 @@ var y = 5        // type inferred from the initializer
 var z int        // zero value
 ```
 
+The zero value is `0`, `false`, the empty string, the first variant of an enum, an empty `Box`, or an empty function value. Calling an empty function value stops the program with `fatal error: call of an empty function value`. Struct fields left out of a literal and array elements start with their zero values. A name can be declared once in a block.
+
 `let` is accepted as an alias for `var`. A colon between the name and the type (`var x: int = 5`) is accepted and optional.
 
 Assignment to an existing variable, an array element, a struct field, or through a pointer uses `=` with no `var`:
@@ -105,6 +107,10 @@ A variable is visible from its declaration to the end of the block that declares
 ## Operators
 
 Arithmetic: `+`, `-`, `*`, `/`, `%`. Comparison: `==`, `!=`, `<`, `<=`, `>`, `>=`. Logical: `&&`, `||`, `!`. Bitwise: `&`, `|`, `^`, `<<`, `>>`. Cast: `as` (see [Casts](/en/types/#casts)). String concatenation: `++`.
+
+`==` and `!=` work on numbers, `bool`, strings, enums, and pointers. `<`, `<=`, `>`, and `>=` work on numbers and strings. Strings are compared byte by byte. Structs, arrays, boxes, and function values cannot be compared.
+
+Integer division or remainder by zero stops the program with `fatal error: division by zero`, and dividing the smallest signed value by `-1` with `fatal error: integer overflow in division`. A constant zero divisor is a compile error.
 
 ```agn
 var greeting string = "foo" ++ "bar"
@@ -144,4 +150,4 @@ An interpolated expression can carry a format spec after a colon: an optional le
 stdio.PrintlnStr("value=$(n:05d)")   // value=00042
 ```
 
-Template strings are evaluated at runtime.
+Template strings are evaluated at runtime. A number, `bool`, string, enum, or pointer can be interpolated. An `f64` is printed with 6 decimal places unless the spec gives a precision, and a `bool` as `true` or `false`.

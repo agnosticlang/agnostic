@@ -316,6 +316,81 @@ struct GccBackend::Impl {
         callDrop(dropFunction(type), address);
     }
 
+    bool containsString(const Type& type) {
+        if (type.kind == TypeKind::String) return true;
+        if (type.kind == TypeKind::Array) return containsString(*type.elementType);
+        if (type.kind != TypeKind::Struct) return false;
+        auto found = checker.structs().find(type.structName);
+        if (found == checker.structs().end()) return false;
+        for (auto& field : found->second) {
+            if (containsString(field.second)) return true;
+        }
+        return false;
+    }
+
+    void initStrings(gcc_jit_rvalue* address, const Type& type) {
+        if (!containsString(type)) return;
+        if (type.kind == TypeKind::String) {
+            auto* typed = bitcast(address, gcc_jit_type_get_pointer(ptrTy));
+            gcc_jit_block_add_assignment(curBlock, loc, gcc_jit_rvalue_dereference(typed, loc),
+                                         bitcast(getStringLiteral(""), ptrTy));
+        } else if (type.kind == TypeKind::Struct) {
+            auto& fields = checker.structs().at(type.structName);
+            auto* typed = bitcast(address, gcc_jit_type_get_pointer(gccType(type)));
+            for (size_t i = 0; i < fields.size(); i++) {
+                auto* field = gcc_jit_rvalue_dereference_field(
+                    typed, loc, gcc_jit_struct_get_field(structTypes.at(type.structName), i));
+                initStrings(gcc_jit_lvalue_get_address(field, loc), fields[i].second);
+            }
+        } else {
+            auto* counter = gcc_jit_function_new_local(curFn, loc, i64Ty, ("init" + std::to_string(tempCounter++)).c_str());
+            gcc_jit_block_add_assignment(curBlock, loc, counter, constI64(0));
+            auto* condBB = gcc_jit_function_new_block(curFn, "initcond");
+            auto* bodyBB = gcc_jit_function_new_block(curFn, "initbody");
+            auto* endBB = gcc_jit_function_new_block(curFn, "initend");
+            endWithJump(condBB);
+            switchBlock(condBB);
+            endWithConditional(gcc_jit_context_new_comparison(ctxt, loc, GCC_JIT_COMPARISON_LT,
+                                                              gcc_jit_lvalue_as_rvalue(counter),
+                                                              constI64(long(type.arraySize))),
+                               bodyBB, endBB);
+            switchBlock(bodyBB);
+            auto* base = bitcast(address, gcc_jit_type_get_pointer(gccType(*type.elementType)));
+            auto* element = gcc_jit_context_new_array_access(ctxt, loc, base, gcc_jit_lvalue_as_rvalue(counter));
+            initStrings(gcc_jit_lvalue_get_address(element, loc), *type.elementType);
+            gcc_jit_block_add_assignment_op(curBlock, loc, counter, GCC_JIT_BINARY_OP_PLUS, constI64(1));
+            endWithJump(condBB);
+            switchBlock(endBB);
+        }
+    }
+
+    void defaultValue(gcc_jit_rvalue* address, const Type& type) {
+        zeroMemory(address, type);
+        initStrings(address, type);
+    }
+
+    gcc_jit_rvalue* checkedIndex(const TypedValue& index, size_t length) {
+        return callRt("agn_rt_check_index", i64Ty, {i64Ty, i64Ty}, {toI64(index), constI64(long(length))});
+    }
+
+    void checkDivision(gcc_jit_rvalue* dividend, gcc_jit_rvalue* divisor, const Type& type) {
+        auto* gccTy = gccType(type);
+        auto asWord = [&](gcc_jit_rvalue* test) { return gcc_jit_context_new_cast(ctxt, loc, test, i64Ty); };
+        auto equals = [&](gcc_jit_rvalue* value, long constant) {
+            return gcc_jit_context_new_comparison(
+                ctxt, loc, GCC_JIT_COMPARISON_EQ, value,
+                gcc_jit_context_new_cast(ctxt, loc, constI64(constant), gccTy));
+        };
+        gcc_jit_rvalue* overflows = constI64(0);
+        if (!isUnsignedType(type)) {
+            long minimum = static_cast<long>(~0ULL << (typeSize(type) * 8 - 1));
+            overflows = gcc_jit_context_new_binary_op(ctxt, loc, GCC_JIT_BINARY_OP_BITWISE_AND, i64Ty,
+                                                      asWord(equals(dividend, minimum)), asWord(equals(divisor, -1)));
+        }
+        callRt("agn_rt_check_division", voidTy, {i64Ty, i64Ty},
+               {materialize(asWord(equals(divisor, 0)), i64Ty), materialize(overflows, i64Ty)});
+    }
+
     void zeroMemory(gcc_jit_rvalue* address, const Type& type) {
         callRt("agn_rt_memzero", voidTy, {ptrTy, i64Ty}, {bitcast(address, ptrTy), constI64(long(typeSize(type)))});
     }
@@ -1030,6 +1105,8 @@ struct GccBackend::Impl {
             gcc_jit_rvalue* len;
             long width = 0;
             bool padZero = false, hex = false, upper = false;
+            bool isFloat = false, isUnsigned = false;
+            long precision = 6;
         };
         std::vector<Piece> pieces;
         gcc_jit_rvalue* total = constI64(1);
@@ -1054,7 +1131,37 @@ struct GccBackend::Impl {
                 continue;
             }
 
+            if (val.type.kind == TypeKind::Bool) {
+                auto* slot = gcc_jit_function_new_local(curFn, loc, ptrTy, ("flag" + std::to_string(tempCounter++)).c_str());
+                auto* test = materialize(toCond(val), boolTy);
+                auto* yesBB = gcc_jit_function_new_block(curFn, "yes");
+                auto* noBB = gcc_jit_function_new_block(curFn, "no");
+                auto* doneBB = gcc_jit_function_new_block(curFn, "done");
+                endWithConditional(test, yesBB, noBB);
+                switchBlock(yesBB);
+                gcc_jit_block_add_assignment(curBlock, loc, slot, bitcast(getStringLiteral("true"), ptrTy));
+                endWithJump(doneBB);
+                switchBlock(noBB);
+                gcc_jit_block_add_assignment(curBlock, loc, slot, bitcast(getStringLiteral("false"), ptrTy));
+                endWithJump(doneBB);
+                switchBlock(doneBB);
+                auto* text = gcc_jit_lvalue_as_rvalue(slot);
+                auto* len = callRt("agn_rt_strlen", i64Ty, {ptrTy}, {text});
+                pieces.push_back(Piece{text, len});
+                total = add(total, len);
+                continue;
+            }
+            if (val.type.kind == TypeKind::F64) {
+                Piece piece{materialize(val.value, doubleTy), nullptr};
+                piece.isFloat = true;
+                if (e->format && e->format->precision) piece.precision = long(*e->format->precision);
+                total = add(total, constI64(48 + piece.precision));
+                pieces.push_back(piece);
+                continue;
+            }
+
             Piece piece{materialize(toI64(val), i64Ty), nullptr};
+            piece.isUnsigned = val.type.kind == TypeKind::U64;
             if (e->format) {
                 piece.width = long(e->format->width.value_or(0));
                 piece.padZero = e->format->padding == '0';
@@ -1076,12 +1183,16 @@ struct GccBackend::Impl {
             gcc_jit_rvalue* written = piece.len;
             if (piece.len) {
                 callRt("agn_rt_memcpy", voidTy, {ptrTy, ptrTy, i64Ty}, {dest, piece.value, piece.len});
+            } else if (piece.isFloat) {
+                written = callRt("agn_rt_format_float", i64Ty, {ptrTy, doubleTy, i64Ty},
+                                  {dest, piece.value, constI64(piece.precision)});
             } else if (piece.hex) {
                 written = callRt("agn_rt_format_hex", i64Ty, {ptrTy, u64Ty, i64Ty, i64Ty, i64Ty},
                                   {dest, gcc_jit_context_new_cast(ctxt, loc, piece.value, u64Ty), constI64(piece.width),
                                    constI64(piece.padZero ? 1 : 0), constI64(piece.upper ? 1 : 0)});
             } else {
-                written = callRt("agn_rt_format_int", i64Ty, {ptrTy, i64Ty, i64Ty, i64Ty},
+                const char* formatter = piece.isUnsigned ? "agn_rt_format_uint" : "agn_rt_format_int";
+                written = callRt(formatter, i64Ty, {ptrTy, i64Ty, i64Ty, i64Ty},
                                   {dest, piece.value, constI64(piece.width), constI64(piece.padZero ? 1 : 0)});
             }
             gcc_jit_block_add_assignment(curBlock, loc, posSlot, add(pos, written));
@@ -1120,7 +1231,7 @@ struct GccBackend::Impl {
         }
         if (auto* access = std::get_if<ast::ArrayAccessExpr>(&expr.node)) {
             auto& lv = locals.at(access->name);
-            auto* index = toI64(genExpr(*access->index));
+            auto* index = checkedIndex(genExpr(*access->index), lv.type.arraySize);
             auto* element = gcc_jit_context_new_array_access(ctxt, loc, gcc_jit_lvalue_as_rvalue(accessLocal(lv)),
                                                              index);
             return pointerTo(gcc_jit_lvalue_get_address(element, loc), *lv.type.elementType);
@@ -1240,6 +1351,12 @@ struct GccBackend::Impl {
             }
             auto l = genExpr(*n->left);
             auto r = genExpr(*n->right);
+            if (l.type.kind == TypeKind::String && r.type.kind == TypeKind::String) {
+                auto* order = callRt("agn_rt_strcmp", i64Ty, {ptrTy, ptrTy},
+                                     {bitcast(l.value, ptrTy), bitcast(r.value, ptrTy)});
+                l = TypedValue{order, Type{TypeKind::I64}};
+                r = TypedValue{constI64(0), Type{TypeKind::I64}};
+            }
             bool eitherFloat = l.type.isFloat() || r.type.isFloat();
             bool bothUnsigned = isUnsignedType(l.type) && isUnsignedType(r.type);
             Type wideType = eitherFloat ? Type{TypeKind::F64}
@@ -1264,8 +1381,12 @@ struct GccBackend::Impl {
                 case ast::BinaryOp::Add: return binOp(GCC_JIT_BINARY_OP_PLUS);
                 case ast::BinaryOp::Sub: return binOp(GCC_JIT_BINARY_OP_MINUS);
                 case ast::BinaryOp::Mul: return binOp(GCC_JIT_BINARY_OP_MULT);
-                case ast::BinaryOp::Div: return binOp(GCC_JIT_BINARY_OP_DIVIDE);
-                case ast::BinaryOp::Mod: return binOp(GCC_JIT_BINARY_OP_MODULO);
+                case ast::BinaryOp::Div:
+                    checkDivision(lv, rv, resultType);
+                    return binOp(GCC_JIT_BINARY_OP_DIVIDE);
+                case ast::BinaryOp::Mod:
+                    checkDivision(lv, rv, resultType);
+                    return binOp(GCC_JIT_BINARY_OP_MODULO);
                 case ast::BinaryOp::BitAnd: return binOp(GCC_JIT_BINARY_OP_BITWISE_AND);
                 case ast::BinaryOp::BitOr: return binOp(GCC_JIT_BINARY_OP_BITWISE_OR);
                 case ast::BinaryOp::BitXor: return binOp(GCC_JIT_BINARY_OP_BITWISE_XOR);
@@ -1309,7 +1430,8 @@ struct GccBackend::Impl {
         if (auto* n = std::get_if<ast::ArrayAccessExpr>(&expr.node)) {
             auto& lv = locals.at(n->name);
             auto idx = genExpr(*n->index);
-            auto* elemLv = gcc_jit_context_new_array_access(ctxt, loc, gcc_jit_lvalue_as_rvalue(accessLocal(lv)), toI64(idx));
+            auto* elemLv = gcc_jit_context_new_array_access(ctxt, loc, gcc_jit_lvalue_as_rvalue(accessLocal(lv)),
+                                                            checkedIndex(idx, lv.type.arraySize));
             return TypedValue{gcc_jit_lvalue_as_rvalue(elemLv), *lv.type.elementType};
         }
         if (auto* n = std::get_if<ast::StringIndexExpr>(&expr.node)) {
@@ -1347,7 +1469,7 @@ struct GccBackend::Impl {
             auto* tmp = gcc_jit_function_new_local(curFn, loc, gcc_jit_struct_as_type(structGcc), "structlit");
             Type literalType{TypeKind::Struct};
             literalType.structName = n->structName;
-            zeroMemory(gcc_jit_lvalue_get_address(tmp, loc), literalType);
+            defaultValue(gcc_jit_lvalue_get_address(tmp, loc), literalType);
             for (auto& [fname, fexpr] : n->fields) {
                 for (size_t i = 0; i < fields.size(); i++) {
                     if (fields[i].first != fname) continue;
@@ -1401,6 +1523,7 @@ struct GccBackend::Impl {
 
         auto& lv = locals.at(name);
         auto* closureVal = gcc_jit_lvalue_as_rvalue(accessLocal(lv));
+        callRt("agn_rt_check_function", voidTy, {ptrTy}, {bitcast(closureVal, ptrTy)});
         auto* codeSlot = gcc_jit_context_new_array_access(ctxt, loc, bitcast(closureVal, gcc_jit_type_get_pointer(ptrTy)),
                                                             constI64(0));
         auto* rawCode = materialize(gcc_jit_lvalue_as_rvalue(codeSlot), ptrTy);
@@ -1444,6 +1567,7 @@ struct GccBackend::Impl {
             auto* field = gcc_jit_struct_get_field(structTypes.at(expr.resolvedStructName),
                                                      size_t(fieldIt - fields.begin()));
             auto* closureVal = gcc_jit_lvalue_as_rvalue(gcc_jit_lvalue_access_field(accessLocal(local), loc, field));
+            callRt("agn_rt_check_function", voidTy, {ptrTy}, {bitcast(closureVal, ptrTy)});
             auto* codeSlot = gcc_jit_context_new_array_access(ctxt, loc, bitcast(closureVal, gcc_jit_type_get_pointer(ptrTy)),
                                                             constI64(0));
             auto* rawCode = materialize(gcc_jit_lvalue_as_rvalue(codeSlot), ptrTy);
@@ -1522,7 +1646,7 @@ struct GccBackend::Impl {
                 ownSlot(slot, finalType);
             } else {
                 LocalVar slot = allocSlot(n->name, declared);
-                zeroMemory(slotAddress(slot), declared);
+                defaultValue(slotAddress(slot), declared);
                 locals[n->name] = slot;
                 ownSlot(slot, declared);
             }
@@ -1535,7 +1659,7 @@ struct GccBackend::Impl {
             arr.arraySize = n->size;
             auto* slot = gcc_jit_function_new_local(curFn, loc, gccType(arr), n->name.c_str());
             LocalVar local{slot, nullptr, arr};
-            zeroMemory(slotAddress(local), arr);
+            defaultValue(slotAddress(local), arr);
             locals[n->name] = local;
             ownSlot(local, arr);
             return;
@@ -1552,7 +1676,8 @@ struct GccBackend::Impl {
             auto& lv = locals.at(n->name);
             auto idx = genExpr(n->index);
             auto val = genExpr(n->value);
-            auto* elemLv = gcc_jit_context_new_array_access(ctxt, loc, gcc_jit_lvalue_as_rvalue(accessLocal(lv)), toI64(idx));
+            auto* elemLv = gcc_jit_context_new_array_access(ctxt, loc, gcc_jit_lvalue_as_rvalue(accessLocal(lv)),
+                                                            checkedIndex(idx, lv.type.arraySize));
             auto* toStore = materialize(coerceValue(val, *lv.type.elementType), gccType(*lv.type.elementType));
             emitDrop(gcc_jit_lvalue_get_address(elemLv, loc), *lv.type.elementType);
             gcc_jit_block_add_assignment(curBlock, loc, elemLv, toStore);
@@ -1630,7 +1755,7 @@ struct GccBackend::Impl {
                 flushTemps();
                 endWithConditional(condVal, bodyBB, endBB);
             } else {
-                endWithJump(bodyBB);
+                endWithConditional(gcc_jit_context_new_rvalue_from_int(ctxt, boolTy, 1), bodyBB, endBB);
             }
 
             switchBlock(bodyBB);

@@ -19,6 +19,23 @@ namespace {
 
 } // namespace
 
+extern "C" void agn_rt_check_division(int64_t divisorIsZero, int64_t overflows) {
+    if (divisorIsZero != 0) {
+        constexpr char message[] = "fatal error: division by zero\n";
+        fail(message, sizeof(message) - 1);
+    }
+    if (overflows != 0) {
+        constexpr char message[] = "fatal error: integer overflow in division\n";
+        fail(message, sizeof(message) - 1);
+    }
+}
+
+extern "C" void agn_rt_check_function(const void* function) {
+    if (function != nullptr) return;
+    constexpr char message[] = "fatal error: call of an empty function value\n";
+    fail(message, sizeof(message) - 1);
+}
+
 extern "C" void agn_rt_check_box(const void* box) {
     if (box != nullptr) return;
     constexpr char message[] = "fatal error: access to an empty box\n";
@@ -27,7 +44,7 @@ extern "C" void agn_rt_check_box(const void* box) {
 
 extern "C" int64_t agn_rt_check_index(int64_t index, int64_t length) {
     if (index >= 0 && index < length) return index;
-    constexpr char message[] = "fatal error: slice index out of range\n";
+    constexpr char message[] = "fatal error: index out of range\n";
     fail(message, sizeof(message) - 1);
 }
 

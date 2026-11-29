@@ -248,6 +248,13 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    bool hasMain = std::any_of(program.functions.begin(), program.functions.end(),
+                               [](const agn::ast::Function& f) { return !f.receiver && f.name == "main"; });
+    if (!hasMain && !compileOnly) {
+        std::cerr << "error: " << sourceFile << " has no 'main' function (use -c to compile it without linking)\n";
+        return 1;
+    }
+
     std::string stem = sourceFile;
     auto dot = stem.rfind(".agn");
     if (dot != std::string::npos && dot == stem.size() - 4) stem = stem.substr(0, dot);

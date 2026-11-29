@@ -56,6 +56,8 @@ struct FunctionSignature {
     }
 };
 
+bool blockDiverges(const std::vector<ast::Statement>& body);
+
 class TypeChecker {
 public:
     struct FlowState {
@@ -131,6 +133,9 @@ private:
     ast::Expression elementPointer(const std::string& name, const Type& slice,
                                    std::unique_ptr<ast::Expression> index) const;
     void checkIntegerBound(const Type& type, const std::string& what);
+    void checkConstantIndex(const ast::Expression& index, const Type& array);
+    void checkComparison(const ast::BinaryExpr& expr, const Type& l, const Type& r);
+    void checkMainSignature(const ast::Function& func);
 
     struct VarRef {
         int id;

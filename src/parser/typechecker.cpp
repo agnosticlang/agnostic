@@ -395,6 +395,7 @@ std::optional<Type> TypeChecker::lookupVar(const std::string& name) {
 
 void TypeChecker::declareVar(const std::string& name, const Type& type) {
     auto& frame = scopeStack_.back();
+    if (frame.vars.count(name)) addError("'" + name + "' is already declared in this block");
     frame.vars[name] = type;
     frame.readOnly.erase(name);
     frame.borrowed.erase(name);
@@ -499,6 +500,39 @@ void TypeChecker::requireUnsafe(const std::string& what) {
 void TypeChecker::expectBool(const Type& type, const std::string& what) {
     if (type.kind == TypeKind::Bool || type.kind == TypeKind::Unknown) return;
     addError(what + " must be bool, got " + type.toString() + conversionHint(type, Type{TypeKind::Bool}));
+}
+
+void TypeChecker::checkComparison(const ast::BinaryExpr& expr, const Type& l, const Type& r) {
+    if (l.kind == TypeKind::Unknown || r.kind == TypeKind::Unknown) return;
+    bool ordering = expr.op != ast::BinaryOp::Equal && expr.op != ast::BinaryOp::NotEqual;
+    if (l.isNumeric() && r.isNumeric()) return;
+    if (l.kind == TypeKind::String && r.kind == TypeKind::String) return;
+    bool sameScalar = l == r && (l.kind == TypeKind::Bool || l.kind == TypeKind::Enum || l.kind == TypeKind::Ptr);
+    if (sameScalar && !ordering) return;
+    if (l == r) {
+        addError(std::string("values of type ") + l.toString() + " cannot be " +
+                 (ordering ? "ordered" : "compared with '==' or '!='"));
+        return;
+    }
+    addError("cannot compare " + l.toString() + " with " + r.toString());
+}
+
+void TypeChecker::checkConstantIndex(const ast::Expression& index, const Type& array) {
+    auto value = integerConstant(index);
+    if (value && (*value < 0 || static_cast<size_t>(*value) >= array.arraySize)) {
+        addError("index " + std::to_string(*value) + " is out of range for an array of size " +
+                 std::to_string(array.arraySize));
+    }
+}
+
+void TypeChecker::checkMainSignature(const ast::Function& func) {
+    auto& sig = functions_.at("main");
+    bool returnsAllowed = sig.returnType.kind == TypeKind::Void || sig.returnType.kind == TypeKind::I64 ||
+                          sig.returnType.kind == TypeKind::I32;
+    if (sig.params.empty() && returnsAllowed) return;
+    currentLine_ = func.line;
+    currentColumn_ = func.column;
+    addError("'main' takes no parameters and returns nothing or an int");
 }
 
 Type TypeChecker::unifyOperands(ast::BinaryExpr& bin, const Type& l, const Type& r) {
@@ -629,6 +663,9 @@ static ast::Expression emptySlice(const Type& slice);
 bool TypeChecker::checkProgram(ast::Program& program) {
     program_ = &program;
     for (auto& s : program.structs) {
+        if (namedType(s.name).kind != TypeKind::Unknown && !structs_.count(s.name)) {
+            addError("'" + s.name + "' is a built-in type name");
+        }
         if (!structs_.emplace(s.name, std::vector<std::pair<std::string, Type>>{}).second) {
             addError("struct '" + s.name + "' declared more than once");
         }
@@ -645,7 +682,18 @@ bool TypeChecker::checkProgram(ast::Program& program) {
     }
     if (!errors_.empty()) return false;
 
-    for (auto& f : program.functions) registerFunctionSignature(ast::functionKey(f, ""), f);
+    for (auto& f : program.functions) {
+        std::string key = ast::functionKey(f, "");
+        if (functions_.count(key)) {
+            currentLine_ = f.line;
+            currentColumn_ = f.column;
+            addError("function '" + key + "' is declared more than once");
+            continue;
+        }
+        registerFunctionSignature(key, f);
+        if (key == "main") checkMainSignature(f);
+    }
+    if (!errors_.empty()) return false;
     for (auto& [modName, mod] : program.modules) {
         moduleNames_.push_back(modName);
         for (auto& f : mod.functions) {
@@ -679,12 +727,19 @@ void TypeChecker::checkFunctionBody(ast::Function& func, const std::string& key,
     auto& sig = functions_.at(key);
     if (func.receiver) declareParam(func.receiver->name, sig.receiver->second, sig.receiverMode);
     for (size_t i = 0; i < sig.params.size(); i++) {
+        currentLine_ = func.params[i].line;
+        currentColumn_ = func.params[i].column;
         declareParam(sig.params[i].first, sig.params[i].second, sig.mode(i));
     }
 
     returnTypeStack_.push_back(sig.returnType);
     for (auto& stmt : func.body) checkStatement(stmt);
     returnTypeStack_.pop_back();
+    if (sig.returnType.kind != TypeKind::Void && !blockDiverges(func.body)) {
+        currentLine_ = func.line;
+        currentColumn_ = func.column;
+        addError("'" + key + "' must return a value of type " + sig.returnType.toString() + " on every path");
+    }
 
     scopeStack_.pop_back();
     currentFunction_.clear();
@@ -800,6 +855,7 @@ void TypeChecker::checkStatement(ast::Statement& stmt) {
         if (varType->kind != TypeKind::Array) { addError("cannot index into non-array type " + varType->toString()); return; }
         Type indexType = checkExpression(n->index);
         if (!indexType.isNumeric()) addError("array index must be numeric");
+        checkConstantIndex(n->index, *varType);
         Type valueType = checkExpression(n->value);
         consume(n->value, valueType);
         if (!assignable(n->value, valueType, *varType->elementType)) {
@@ -1218,6 +1274,7 @@ Type TypeChecker::checkIndex(ast::Expression& expr) {
         addError("cannot index into non-array type " + varType->toString());
         return Type{TypeKind::Unknown};
     }
+    checkConstantIndex(*access.index, *varType);
     return *varType->elementType;
 }
 
@@ -1294,7 +1351,14 @@ Type TypeChecker::checkFunctionLiteral(ast::FunctionLiteralExpr& lit) {
     FlowState savedFlow = flow_;
     auto savedLoops = std::move(loops_);
     loops_.clear();
+    size_t literalLine = currentLine_;
+    size_t literalColumn = currentColumn_;
     for (auto& stmt : lit.body) checkStatement(stmt);
+    if (retType.kind != TypeKind::Void && !blockDiverges(lit.body)) {
+        currentLine_ = literalLine;
+        currentColumn_ = literalColumn;
+        addError("a function literal must return a value of type " + retType.toString() + " on every path");
+    }
     flow_ = std::move(savedFlow);
     loops_ = std::move(savedLoops);
     loopDepth_ = savedLoopDepth;
@@ -1342,6 +1406,11 @@ Type TypeChecker::checkExpressionNode(ast::Expression& expr) {
             if (auto* e = std::get_if<ast::TemplateExprPart>(&part)) {
                 types.push_back(checkExpression(*e->expr));
                 operands.push_back(e->expr.get());
+                Type& part = types.back();
+                if (!part.isNumeric() && part.kind != TypeKind::Bool && part.kind != TypeKind::String &&
+                    part.kind != TypeKind::Enum && part.kind != TypeKind::Ptr && part.kind != TypeKind::Unknown) {
+                    addError("a value of type " + part.toString() + " cannot be put into a string");
+                }
             }
         }
         checkOperandAccess(operands, types);
@@ -1392,6 +1461,9 @@ Type TypeChecker::checkExpressionNode(ast::Expression& expr) {
         if (!isCopyType(l) || !isCopyType(r)) checkOperandAccess({n->left.get(), n->right.get()}, {l, r});
         switch (n->op) {
             case ast::BinaryOp::Add: case ast::BinaryOp::Sub: case ast::BinaryOp::Mul: case ast::BinaryOp::Div:
+                if (n->op == ast::BinaryOp::Div && l.isInteger() && integerConstant(*n->right) == 0) {
+                    addError("division by zero");
+                }
                 if (!l.isNumeric()) addError("left operand must be numeric, got " + l.toString());
                 if (!r.isNumeric()) addError("right operand must be numeric, got " + r.toString());
                 return unifyOperands(*n, l, r);
@@ -1406,6 +1478,8 @@ Type TypeChecker::checkExpressionNode(ast::Expression& expr) {
                 if (l.isInteger() && r.isInteger() && !(l == r)) wrapInCast(*n->right, l);
                 return l;
             case ast::BinaryOp::Mod:
+                if (l.isInteger() && integerConstant(*n->right) == 0) addError("division by zero");
+                [[fallthrough]];
             case ast::BinaryOp::BitAnd: case ast::BinaryOp::BitOr: case ast::BinaryOp::BitXor:
                 if (l.isFloat() || r.isFloat()) {
                     addError("'" + l.toString() + "' and '" + r.toString() +
@@ -1424,17 +1498,10 @@ Type TypeChecker::checkExpressionNode(ast::Expression& expr) {
                 return Type{TypeKind::Bool};
             }
             case ast::BinaryOp::Equal: case ast::BinaryOp::NotEqual:
-                if (l.isNumeric() && r.isNumeric()) {
-                    unifyOperands(*n, l, r);
-                } else if (l.isSlice() || r.isSlice() || (!l.canAssignTo(r) && !r.canAssignTo(l))) {
-                    addError("cannot compare " + l.toString() + " with " + r.toString());
-                }
-                return Type{TypeKind::Bool};
             case ast::BinaryOp::Less: case ast::BinaryOp::LessEqual:
             case ast::BinaryOp::Greater: case ast::BinaryOp::GreaterEqual:
-                if (l.kind != TypeKind::Unknown && !l.isNumeric()) addError("left operand must be numeric, got " + l.toString());
-                if (r.kind != TypeKind::Unknown && !r.isNumeric()) addError("right operand must be numeric, got " + r.toString());
-                unifyOperands(*n, l, r);
+                checkComparison(*n, l, r);
+                if (l.isNumeric() && r.isNumeric()) unifyOperands(*n, l, r);
                 return Type{TypeKind::Bool};
         }
         return Type{TypeKind::Unknown};
@@ -1757,7 +1824,9 @@ Type TypeChecker::checkExpressionNode(ast::Expression& expr) {
             return Type{TypeKind::Unknown};
         }
         auto& fields = structs_[n->structName];
+        std::unordered_set<std::string> given;
         for (auto& [fieldName, fieldExpr] : n->fields) {
+            if (!given.insert(fieldName).second) addError("field '" + fieldName + "' is given more than once");
             Type valueType = checkExpression(fieldExpr);
             consume(fieldExpr, valueType);
             auto it = std::find_if(fields.begin(), fields.end(), [&](auto& f) { return f.first == fieldName; });

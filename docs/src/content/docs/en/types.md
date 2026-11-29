@@ -69,6 +69,8 @@ var first int = arr[0]
 
 Array size is a compile-time integer literal. There is no array literal syntax; every element is set individually or in a loop.
 
+Indexing is checked. A constant index out of range is a compile error. Any other bad index stops the program with `fatal error: index out of range`.
+
 ## Structs
 
 See [Structs](/en/structs/).
@@ -199,6 +201,6 @@ func main() {
 
 A slice `[]T` is a view into an array or another slice: a pointer to the first element and a length. It exists only as a parameter, `s []T` or `s mut []T`. It cannot be stored in a variable or a struct field, returned, declared `own`, be part of another type, or have its address taken. A slice is made in the argument of a call with `a[low:high]`, which takes the elements from `low` up to, but not including, `high`. A missing `low` is 0, and a missing `high` is the length of `a`. `a` must be the name of an array or a slice parameter. Writing through a `mut` slice changes the underlying array. `.len` is the only field, and it is read-only.
 
-Indexing a slice and slicing are checked at run time. A bad index stops the program with `fatal error: slice index out of range`, and bad bounds with `fatal error: slice bounds out of range`, both with exit code 2. Bounds are checked against the length of `a`. Indexing a fixed array is not checked.
+Indexing a slice and slicing are checked at run time. A bad index stops the program with `fatal error: index out of range`, and bad bounds with `fatal error: slice bounds out of range`, both with exit code 2. Bounds are checked against the length of `a`.
 
 Slices cannot be compared, and an array element type cannot be a slice.

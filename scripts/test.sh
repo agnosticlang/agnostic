@@ -242,7 +242,7 @@ expect_llvm_run comptime_infer "scripts/testdata/comptime_infer_test.agn" "$(pri
 expect_gcc_run comptime_infer "scripts/testdata/comptime_infer_test.agn" "$(printf '7\n8\n200\n5\n10\n11\n0\n12\ntext\n1\n15\n25\n13\n14\n125')"
 expect_llvm_run slices "scripts/testdata/slices_test.agn" "$(printf '60\n14\n3\n36\n100\n25\n0\n0\n110\n100\n12\n1\n200\n55\n58\nvalue 55 0055')"
 expect_gcc_run slices "scripts/testdata/slices_test.agn" "$(printf '60\n14\n3\n36\n100\n25\n0\n0\n110\n100\n12\n1\n200\n55\n58\nvalue 55 0055')"
-expect_fatal slice_index_oob "scripts/testdata/slice_index_oob_test.agn" "fatal error: slice index out of range" 2
+expect_fatal slice_index_oob "scripts/testdata/slice_index_oob_test.agn" "fatal error: index out of range" 2
 expect_fatal slice_bounds_oob "scripts/testdata/slice_bounds_oob_test.agn" "fatal error: slice bounds out of range" 2
 expect_freebsd_compile slices "scripts/testdata/slices_test.agn"
 expect_hurd_compile slices "scripts/testdata/slices_test.agn"
@@ -318,6 +318,15 @@ for backend in llvm gcc; do
     expect_limited_run box "scripts/testdata/box_test.agn" "$box_output" "$backend" 8192
 done
 expect_windows_run box "scripts/testdata/box_test.agn" "$box_output"
+defaults_output="$(printf '1\n0\n1\n1\n1\n1\n0\n0\n1\n[]\n1.500000 true false 9223372036854775809\n6\n5')"
+for backend in llvm gcc; do
+    expect_limited_run defaults "scripts/testdata/defaults_test.agn" "$defaults_output" "$backend"
+done
+expect_windows_run defaults "scripts/testdata/defaults_test.agn" "$defaults_output"
+expect_fatal array_oob "scripts/testdata/array_oob_test.agn" "fatal error: index out of range" 2
+expect_fatal div_zero "scripts/testdata/div_zero_test.agn" "fatal error: division by zero" 2
+expect_fatal div_overflow "scripts/testdata/div_overflow_test.agn" "fatal error: integer overflow in division" 2
+expect_fatal empty_function "scripts/testdata/empty_function_test.agn" "fatal error: call of an empty function value" 2
 expect_fatal box_empty "scripts/testdata/box_empty_test.agn" "fatal error: access to an empty box" 2
 
 expect_windows_run closures "examples/closures.agn" "$(printf '1\n2\n3\n42')"
@@ -452,4 +461,18 @@ expect_reject box_readonly "scripts/testdata/reject/box_readonly.agn" "cannot mo
 expect_reject box_self_assign "scripts/testdata/reject/box_self_assign.agn" "use of moved value 'n'"
 expect_reject box_exclusive "scripts/testdata/reject/box_exclusive.agn" "conflicting access"
 expect_reject box_field "scripts/testdata/reject/box_field.agn" "a Box has only the 'value' and 'isEmpty' fields"
+expect_reject const_index "scripts/testdata/reject/const_index.agn" "index 4 is out of range for an array of size 4"
+expect_reject const_division "scripts/testdata/reject/const_division.agn" "division by zero"
+expect_reject missing_return "scripts/testdata/reject/missing_return.agn" "'f' must return a value of type i64 on every path"
+expect_reject literal_missing_return "scripts/testdata/reject/literal_missing_return.agn" "a function literal must return a value"
+expect_reject duplicate_variable "scripts/testdata/reject/duplicate_variable.agn" "'x' is already declared in this block"
+expect_reject duplicate_param "scripts/testdata/reject/duplicate_param.agn" "'a' is already declared in this block"
+expect_reject duplicate_function "scripts/testdata/reject/duplicate_function.agn" "function 'f' is declared more than once"
+expect_reject duplicate_literal_field "scripts/testdata/reject/duplicate_literal_field.agn" "field 'v' is given more than once"
+expect_reject struct_compare "scripts/testdata/reject/struct_compare.agn" "values of type P cannot be compared"
+expect_reject bool_order "scripts/testdata/reject/bool_order.agn" "values of type bool cannot be ordered"
+expect_reject template_struct "scripts/testdata/reject/template_struct.agn" "cannot be put into a string"
+expect_reject main_signature "scripts/testdata/reject/main_signature.agn" "'main' takes no parameters"
+expect_reject builtin_type_name "scripts/testdata/reject/builtin_type_name.agn" "'int' is a built-in type name"
+expect_reject no_main "scripts/testdata/reject/no_main.agn" "has no 'main' function"
 exit $fail

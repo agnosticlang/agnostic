@@ -71,7 +71,7 @@ for found < 10 {
 
 ## return
 
-`return` with no value exits a function that returns nothing. `return expr` exits with a value; the function's declared return type and `expr`'s type must be compatible. A function falling off the end of its body without an explicit `return` returns the return type's zero value (or, for `main`, exits with status 0).
+`return` with no value exits a function that returns nothing. `return expr` exits with a value; the function's declared return type and `expr`'s type must be compatible. A function with a return type must return a value on every path, or the program does not compile. A path also ends at `os.Exit` and at a loop with no condition, or the condition `true`, that has no `break`. `main` can be declared without a return type, and then it exits with status 0.
 
 ## match
 
