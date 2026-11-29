@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package gen
+
+extern func scaled(a int) -> int
+
+pub func Scaled(a int) -> int {
+    unsafe {
+        return scaled(a)
+    }
+}

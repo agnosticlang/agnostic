@@ -3,12 +3,13 @@
 #include "cli/commands.hpp"
 
 #include "cli/compile.hpp"
+#include "cli/script.hpp"
 #include "pkg/cache.hpp"
 #include "pkg/edit.hpp"
 #include "pkg/error.hpp"
 #include "pkg/project.hpp"
+#include "pkg/toml.hpp"
 
-#include <cstdlib>
 #include <iostream>
 #include <optional>
 
@@ -24,10 +25,48 @@ namespace agn::cli {
 
 namespace {
 
+struct Scratch {
+    fs::path path = pkg::makeTemporaryDirectory(fs::temp_directory_path());
+    Scratch() = default;
+    Scratch(const Scratch&) = delete;
+    Scratch& operator=(const Scratch&) = delete;
+    ~Scratch() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+
 struct ProjectBuild {
     CompileRequest request;
     fs::path root;
 };
+
+std::string permissionHint(const pkg::Project& project, size_t index, const fs::path& manifest) {
+    std::string entry;
+    for (auto& [alias, target] : project.packages.front().dependencies) {
+        if (target == index) entry = alias;
+    }
+    if (entry.empty()) entry = project.packages[index].git;
+    std::string message = "'" + project.packages[index].manifest.name + "' has a build script (" + kBuildScriptName +
+                          "), a program that runs on this machine with your rights. ";
+    if (entry.empty()) {
+        return message + "To allow it, add the package to [dependencies] of " + manifest.string() +
+               " and its name to 'allow-build'";
+    }
+    return message + "To allow it, add " + pkg::toml::quote(entry) + " to 'allow-build' in [package] of " +
+           manifest.string();
+}
+
+void runBuildScripts(const pkg::Project& project, std::vector<PackageLayout>& layouts, const fs::path& manifest,
+                     const fs::path& work) {
+    std::vector<size_t> scripted;
+    for (size_t i = 0; i < project.packages.size(); i++) {
+        if (!fs::exists(project.packages[i].root / kBuildScriptName)) continue;
+        if (!project.packages[i].scriptAllowed) throw pkg::Error(permissionHint(project, i, manifest));
+        scripted.push_back(i);
+    }
+    for (size_t index : scripted) runBuildScript(layouts[index], work / std::to_string(index));
+}
 
 pkg::ResolveOptions resolveOptions(const Options& options) {
     pkg::ResolveOptions out;
@@ -36,17 +75,21 @@ pkg::ResolveOptions resolveOptions(const Options& options) {
     return out;
 }
 
-ProjectBuild prepare(const Options& options) {
+ProjectBuild prepare(const Options& options, const Scratch& scratch) {
     ProjectBuild build;
     build.root = pkg::findProjectRoot(fs::current_path());
     auto project = pkg::loadProject(build.root, resolveOptions(options));
     for (auto& package : project.packages) {
         build.request.packages.push_back(
-            PackageLayout{package.manifest.name, package.root, package.dependencies, true, {}});
+            PackageLayout{package.manifest.name, package.root, package.dependencies, true, {}, {}});
     }
+    runBuildScripts(project, build.request.packages, build.root / pkg::kManifestName, scratch.path);
 
     auto files = sourceFiles(build.root);
-    std::erase_if(files, [](const fs::path& file) { return file.filename() == "build.agn"; });
+    std::erase_if(files, [](const fs::path& file) { return file.filename() == kBuildScriptName; });
+    for (auto& file : build.request.packages.front().generated[""]) {
+        if (file.extension() == ".agn") files.push_back(file);
+    }
     if (files.empty()) throw pkg::Error("no .agn files in " + build.root.string());
     auto first = parseSource(readFile(files.front().string()), files.front().string());
     if (first.package == "main") build.request.mainFiles = files;
@@ -142,23 +185,20 @@ int runInit(const Options& options) {
     return 0;
 }
 
-int runBuild(const Options& options) { return compile(prepare(options).request); }
+int runBuild(const Options& options) {
+    Scratch scratch;
+    return compile(prepare(options, scratch).request);
+}
 
 int runRun(const Options& options) {
     if (options.targetOs != "linux") throw pkg::Error("'run' can only run programs built for linux");
-    auto build = prepare(options);
+    Scratch scratch;
+    auto build = prepare(options, scratch);
     if (build.request.mainFiles.empty()) throw pkg::Error("a library cannot be run");
-
-    std::string pattern = (fs::temp_directory_path() / "agnostic-run-XXXXXX").string();
-    if (!mkdtemp(pattern.data())) throw pkg::Error("could not create a temporary directory");
-    fs::path directory = pattern;
-    build.request.output = directory / "program";
+    build.request.output = scratch.path / "program";
     build.request.quiet = true;
     int status = compile(build.request);
-    if (status == 0) status = execute(build.request.output, options.programArguments);
-    std::error_code ec;
-    fs::remove_all(directory, ec);
-    return status;
+    return status == 0 ? execute(build.request.output, options.programArguments) : status;
 }
 
 int runAdd(const Options& options) {

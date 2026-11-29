@@ -816,4 +816,25 @@ printf 'package local\n\npub func V() -> int {\n    return 5\n}\n' > "$GIT_APP/v
 expect_command add_path 0 "Added 'local'" add --path vendor/local
 expect_state path_is_relative 'grep -q "local = { path = \"vendor/local\" }" agnostic.toml'
 
+
+for backend in llvm gcc; do
+    expect_project scripted scripts/testdata/projects/scripted/app "$backend" 0 "$(printf 'note: generating\n114')"
+done
+
+make_version scripted 1.0.0 '' 'pub func V() -> int {\n    return 9\n}\n'
+printf 'package main\n\nimport "stdio"\n\nfunc main() {\n    stdio.PrintlnStr("agn:file=.:missing.agn")\n}\n' \
+    > "$WORK_DIR/sources/scripted-1.0.0/build.agn"
+commit_files "$REPOS/scripted" "$WORK_DIR/sources/scripted-1.0.0" v1.0.0
+GIT_APP="$WORK_DIR/scriptapp"
+mkdir -p "$GIT_APP"
+expect_command script_init 0 "Created program 'scriptapp'" init scriptapp
+expect_command script_add_does_not_run 0 "Added 'scripted'" add "$REPOS/scripted"
+expect_command script_denied 1 "add \"scripted\" to 'allow-build'" build
+expect_state script_not_in_lock '! grep -q "build = true" agnostic.lock'
+sed 's/^version = "0.1.0"$/&\nallow-build = ["scripted"]/' "$GIT_APP/agnostic.toml" > "$WORK_DIR/scriptapp.toml"
+cp "$WORK_DIR/scriptapp.toml" "$GIT_APP/agnostic.toml"
+expect_command script_missing_file 1 "did not create the file 'missing.agn'" build
+expect_state script_in_lock 'grep -q "^build = true" agnostic.lock'
+sed "s/\"scripted\"\]/\"scripted\", \"absent\"]/" "$WORK_DIR/scriptapp.toml" > "$GIT_APP/agnostic.toml"
+expect_command script_unknown_permission 1 "'allow-build' names 'absent'" build
 exit $fail

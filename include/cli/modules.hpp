@@ -18,6 +18,7 @@ struct PackageLayout {
     std::map<std::string, size_t> dependencies;
     bool isProject = false;
     std::vector<std::string> cxxFlags;
+    std::map<std::string, std::vector<std::filesystem::path>> generated;
 };
 
 struct NativeSource {
@@ -70,6 +71,7 @@ private:
     std::map<std::string, std::string> ids_;
     std::vector<std::pair<std::string, std::string>> chain_;
 
+    void addNatives(const Location& location, const std::string& id);
     void importAll(ast::Program& program, int package);
     Location locate(const std::string& path, int package) const;
     std::vector<std::filesystem::path> moduleFiles(const Location& location) const;

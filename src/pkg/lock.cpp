@@ -41,6 +41,8 @@ Lock parseLock(const std::string& text, const std::string& file) {
             if (!version || !isCommit(package.commit)) {
                 throw Error(file + ":" + std::to_string(table.line) + ": invalid version or commit");
             }
+            const toml::Value* build = table.find("build");
+            package.build = build && build->kind == toml::Kind::Boolean && build->boolean;
             lock[{field(table, "git", file), *version}] = package;
         }
     }
@@ -57,6 +59,7 @@ std::string formatLock(const Lock& lock) {
             out += "git = " + toml::quote(key.first) + "\n";
             out += "version = " + toml::quote(key.second.text()) + "\n";
             out += "commit = " + toml::quote(package.commit) + "\n";
+            if (package.build) out += "build = true\n";
         }
     }
     return out;

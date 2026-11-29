@@ -91,7 +91,7 @@ int compileFile(const Options& options, bool compileOnly) {
     if (directory.empty()) directory = ".";
     agn::cli::CompileRequest request;
     request.mainFiles = {file};
-    request.packages = {agn::cli::PackageLayout{"main", directory, {}, false, {}}};
+    request.packages = {agn::cli::PackageLayout{"main", directory, {}, false, {}, {}}};
     request.backend = options.backend;
     request.targetOs = options.targetOs;
     request.compileOnly = compileOnly;

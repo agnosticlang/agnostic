@@ -63,6 +63,30 @@ std::string gitDependency(const Origin& origin, const Dependency& dependency) {
     return url;
 }
 
+void allowScripts(Project& project, const fs::path& manifest) {
+    Package& root = project.packages.front();
+    root.scriptAllowed = true;
+    for (auto& entry : root.manifest.allowBuild) {
+        bool matched = false;
+        auto alias = root.dependencies.find(entry);
+        if (alias != root.dependencies.end()) {
+            project.packages[alias->second].scriptAllowed = true;
+            matched = true;
+        }
+        std::string url = entry;
+        while (url.size() > 1 && url.back() == '/') url.pop_back();
+        for (auto& package : project.packages) {
+            if (package.git.empty() || package.git != url) continue;
+            package.scriptAllowed = true;
+            matched = true;
+        }
+        if (!matched) {
+            throw Error(manifest.string() + ": 'allow-build' names '" + entry +
+                        "', which is neither a dependency of this project nor the URL of a package it uses");
+        }
+    }
+}
+
 class Resolution {
 public:
     explicit Resolution(Store& store) : store_(store) {}
@@ -161,7 +185,13 @@ Project loadProject(const fs::path& root, const ResolveOptions& options) {
     resolution.selectVersions(directory, manifest);
     Project project = resolution.build(directory, std::move(manifest));
 
+    allowScripts(project, directory / kManifestName);
+
     Lock lock = resolution.lock();
+    for (auto& package : project.packages) {
+        if (package.git.empty() || !package.scriptAllowed || !fs::exists(package.root / "build.agn")) continue;
+        lock.at({package.git, package.manifest.version}).build = true;
+    }
     std::string after = lock.empty() ? "" : formatLock(lock);
     if (after != before || (lock.empty() && hasLock)) {
         if (options.locked) {

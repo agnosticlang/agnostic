@@ -16,6 +16,7 @@ struct LockedPackage {
     std::string name;
     std::string commit;
     bool selected = true;
+    bool build = false;
 };
 
 using Lock = std::map<std::pair<std::string, Version>, LockedPackage>;

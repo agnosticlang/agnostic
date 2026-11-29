@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
 #include "cli/modules.hpp"
 
+#include "cli/script.hpp"
+
 #include "lexer/lexer.hpp"
 #include "parser/parser.hpp"
 #include "pkg/error.hpp"
@@ -65,6 +67,17 @@ bool isModulePath(const std::string& path) {
 
 bool holdsSources(const fs::path& directory) { return !sourceFiles(directory).empty(); }
 
+std::vector<fs::path> generatedFiles(const PackageLayout& package, const std::string& relative,
+                                     const std::string& extension) {
+    std::vector<fs::path> files;
+    auto found = package.generated.find(relative);
+    if (found == package.generated.end()) return files;
+    for (auto& file : found->second) {
+        if (file.extension() == extension) files.push_back(file);
+    }
+    return files;
+}
+
 std::string dotted(std::string path) {
     std::replace(path.begin(), path.end(), '/', '.');
     return path;
@@ -105,9 +118,15 @@ parser::SourceUnit ModuleLoader::loadMainFile(const fs::path& file) {
 }
 
 void ModuleLoader::addMainNatives() {
-    for (auto& file : sourceFiles(packages_.front().root, ".cpp")) {
-        result_.natives.push_back(NativeSource{file, "", 0});
-    }
+    addNatives(Location{packages_.front().root, 0, ""}, "");
+}
+
+void ModuleLoader::addNatives(const Location& location, const std::string& id) {
+    auto package = static_cast<size_t>(location.package);
+    auto files = sourceFiles(location.directory, ".cpp");
+    auto generated = generatedFiles(packages_[package], location.relative, ".cpp");
+    files.insert(files.end(), generated.begin(), generated.end());
+    for (auto& file : files) result_.natives.push_back(NativeSource{file, id, package});
 }
 
 void ModuleLoader::resolveImports(parser::SourceUnit& unit) { importAll(unit.program, 0); }
@@ -146,7 +165,7 @@ ModuleLoader::Location ModuleLoader::locate(const std::string& path, int package
             return Location{relative.empty() ? target.root : target.root / relative,
                             static_cast<int>(dependency->second), relative};
         }
-        bool local = holdsSources(from.root / path);
+        bool local = holdsSources(from.root / path) || !generatedFiles(from, path, ".agn").empty();
         bool standard = holdsSources(stdlib_ / path);
         if (local && standard && !fs::equivalent(from.root / path, stdlib_ / path)) {
             throw pkg::Error("module '" + path +
@@ -170,10 +189,13 @@ ModuleLoader::Location ModuleLoader::locate(const std::string& path, int package
 
 std::vector<fs::path> ModuleLoader::moduleFiles(const Location& location) const {
     auto files = sourceFiles(location.directory);
-    if (location.package != kStandard && location.relative.empty() &&
-        packages_[static_cast<size_t>(location.package)].isProject) {
-        std::erase_if(files, [](const fs::path& file) { return file.filename() == "build.agn"; });
+    if (location.package == kStandard) return files;
+    const PackageLayout& package = packages_[static_cast<size_t>(location.package)];
+    if (location.relative.empty() && package.isProject) {
+        std::erase_if(files, [](const fs::path& file) { return file.filename() == kBuildScriptName; });
     }
+    auto generated = generatedFiles(package, location.relative, ".agn");
+    files.insert(files.end(), generated.begin(), generated.end());
     return files;
 }
 
@@ -220,11 +242,7 @@ std::string ModuleLoader::load(const Location& location, const std::string& path
         module.files.push_back(std::move(unit));
     }
     chain_.pop_back();
-    if (location.package != kStandard) {
-        for (auto& file : sourceFiles(location.directory, ".cpp")) {
-            result_.natives.push_back(NativeSource{file, id, static_cast<size_t>(location.package)});
-        }
-    }
+    if (location.package != kStandard) addNatives(location, id);
     result_.modules.push_back(std::move(module));
     return id;
 }

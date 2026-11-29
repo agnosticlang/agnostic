@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "os"
+import "stdio"
+
+func emit(path string, text string) {
+    var file Option<int> = os.OpenCreate(path)
+    if !file.some {
+        os.Exit(1)
+    }
+    os.WriteFd(file.value, text)
+    os.Close(file.value)
+}
+
+func main() {
+    var out string = os.Arg(1)
+    emit(out ++ "/extra.agn", "package gen\n\npub func Extra() -> int {\n    return 8\n}\n")
+    emit(out ++ "/table.agn", "package table\n\npub const SIZE = 64\n")
+    stdio.PrintlnStr("note: generating")
+    stdio.PrintlnStr("agn:define=FACTOR=7")
+    stdio.PrintlnStr("agn:cxx-flag=-O1")
+    stdio.PrintlnStr("agn:file=.:extra.agn")
+    stdio.PrintlnStr("agn:file=table:table.agn")
+}

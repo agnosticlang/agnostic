@@ -17,6 +17,7 @@ struct Package {
     Manifest manifest;
     std::string git;
     std::map<std::string, size_t> dependencies;
+    bool scriptAllowed = false;
 };
 
 struct Project {
