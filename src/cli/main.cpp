@@ -238,13 +238,14 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    auto monoErrors = agn::parser::monomorphizeGenerics(program, targetOs, "x86_64", memMode);
+    agn::parser::Monomorphizer monomorphizer(program, targetOs, "x86_64", memMode);
+    auto monoErrors = monomorphizer.run();
     if (!monoErrors.empty()) {
         reportErrors("generic instantiation failed", monoErrors, sourceFile, source);
         return 1;
     }
 
-    agn::parser::TypeChecker checker(targetOs, "x86_64", memMode);
+    agn::parser::TypeChecker checker(monomorphizer, targetOs, "x86_64", memMode);
     if (!checker.checkProgram(program)) {
         reportErrors("type checking failed", checker.errors(), sourceFile, source);
         return 1;

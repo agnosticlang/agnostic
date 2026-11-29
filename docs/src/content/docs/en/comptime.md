@@ -134,5 +134,32 @@ func scaleAndAdd(comptime T type, comptime factor int, x T) T {
 }
 ```
 
-Not supported yet: comptime parameters on methods (functions with a receiver), inferring the type argument from a regular argument instead of
-passing it explicitly.
+## Type argument inference
+
+When every `comptime` parameter of a function is a `type`, the type arguments can be left out. They are inferred from the types of the other arguments:
+
+```agn
+func wrap(comptime T type, x T) Box<T> {
+    return Box<T>{value: x}
+}
+
+var a Box<int> = wrap(5)
+var b Box<int> = wrap(int, 5)
+```
+
+A type parameter is found in `T`, `*T`, `Box<T>`, and `func(T) T` parameter types. An integer literal sets `T` only if no other argument does. The call is an error if a type parameter cannot be inferred or two arguments give different types. A function with a `comptime` value parameter takes all its arguments explicitly.
+
+## Comptime parameters on methods
+
+A method can take `comptime` parameters. The same rules apply, including inference:
+
+```agn
+func (c Counter) add(comptime N int, x int) int {
+    c.total = c.total + x * N
+    return c.total
+}
+
+c.add(3, 5)
+```
+
+Not supported yet: `comptime` parameters on functions and methods declared in imported modules.

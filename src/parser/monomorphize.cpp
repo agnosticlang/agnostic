@@ -8,6 +8,7 @@
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace agn::parser {
 
@@ -44,6 +45,8 @@ struct MonoState {
     std::vector<ast::StructDecl> newStructs;
 
     std::unordered_map<std::string, ast::Function> functionTemplates;
+    std::unordered_map<std::string, ast::Function> methodTemplates;
+    std::unordered_map<std::string, GenericOrigin> origins;
     std::unordered_set<std::string> registeredFns;
     std::unordered_set<std::string> inProgressFns;
     std::vector<ast::Function> newFunctions;
@@ -122,7 +125,9 @@ std::string checkConstantType(const std::string& type, const ComptimeValue& valu
 std::string rewriteTypeString(const std::string& s, MonoState& st, const Subst* subst);
 void rewriteStmt(ast::Statement& s, MonoState& st, const GenSubst& subst);
 void rewriteExpr(ast::Expression& e, MonoState& st, const GenSubst& subst);
-std::string instantiateFunction(const std::string& name, const std::vector<GenericArg>& args, MonoState& st);
+std::string instantiateFunction(const ast::Function& tmpl, const std::vector<GenericArg>& args, MonoState& st);
+std::optional<std::string> instantiateCallArgs(const ast::Function& tmpl, std::vector<ast::Expression>& callArgs,
+                                               MonoState& st);
 void rewriteBlock(std::vector<ast::Statement>& body, MonoState& st, const GenSubst& subst);
 
 ast::Expression cloneExpr(const ast::Expression& e);
@@ -313,9 +318,28 @@ ast::Statement cloneStmt(const ast::Statement& s) {
     return out;
 }
 
+bool isIdentChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }
+
+std::string canonicalTypeName(const std::string& name) {
+    if (name == "int") return "i64";
+    if (name == "float") return "f64";
+    return name;
+}
+
 std::string mangle(const std::string& name, const std::vector<std::string>& args) {
+    static const char* digits = "0123456789ABCDEF";
     std::string m = "__gen_" + name;
-    for (auto& a : args) m += "_" + a;
+    for (auto& a : args) {
+        m += "_";
+        for (char c : a) {
+            if (isIdentChar(c)) {
+                m += c;
+                continue;
+            }
+            auto byte = static_cast<unsigned char>(c);
+            m += std::string("_x") + digits[byte >> 4] + digits[byte & 15];
+        }
+    }
     return m;
 }
 
@@ -356,7 +380,7 @@ void rewriteBlock(std::vector<ast::Statement>& body, MonoState& st, const GenSub
     st.scopes.pop_back();
 }
 
-std::string instantiate(const std::string& name, const std::vector<std::string>& args, MonoState& st) {
+std::string instantiateStruct(const std::string& name, const std::vector<std::string>& args, MonoState& st) {
     std::string mangled = mangle(name, args);
     if (st.registered.count(mangled)) return mangled;
     if (st.inProgress.count(mangled)) {
@@ -390,11 +414,10 @@ std::string instantiate(const std::string& name, const std::vector<std::string>&
     st.inProgress.erase(mangled);
     st.registered.insert(mangled);
 
+    st.origins[mangled] = GenericOrigin{name, args};
     st.newStructs.push_back(ast::StructDecl{mangled, {}, std::move(concreteFields)});
     return mangled;
 }
-
-bool isIdentChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }
 
 std::string rewriteOne(const std::string& s, size_t& pos, MonoState& st, const Subst* subst) {
     if (pos < s.size() && s[pos] == '*') {
@@ -428,11 +451,11 @@ std::string rewriteOne(const std::string& s, size_t& pos, MonoState& st, const S
         pos++;
         std::vector<std::string> args;
         while (pos < s.size() && s[pos] != '>') {
-            args.push_back(rewriteOne(s, pos, st, subst));
+            args.push_back(canonicalTypeName(rewriteOne(s, pos, st, subst)));
             if (pos < s.size() && s[pos] == ',') pos++;
         }
         if (pos < s.size()) pos++; // '>'
-        return instantiate(name, args, st);
+        return instantiateStruct(name, args, st);
     }
 
     if (subst) {
@@ -538,6 +561,10 @@ bool replaceConstant(ast::Expression& e, MonoState& st) {
 
 void rewriteExpr(ast::Expression& e, MonoState& st, const GenSubst& subst) {
     if (replaceConstant(e, st)) return;
+    if (auto* ident = std::get_if<ast::IdentifierExpr>(&e.node); ident && subst.types) {
+        auto found = subst.types->find(ident->name);
+        if (found != subst.types->end()) ident->name = found->second;
+    }
     if (auto* address = std::get_if<ast::AddressOfExpr>(&e.node)) {
         auto* ident = std::get_if<ast::IdentifierExpr>(&address->operand->node);
         if (ident && findConstant(st, ident->name)) {
@@ -554,47 +581,12 @@ void rewriteExpr(ast::Expression& e, MonoState& st, const GenSubst& subst) {
             } else if constexpr (std::is_same_v<T, ast::UnaryExpr>) {
                 rewriteExpr(*node.operand, st, subst);
             } else if constexpr (std::is_same_v<T, ast::CallExpr>) {
-                auto tmplIt = st.functionTemplates.find(node.function);
-                if (tmplIt != st.functionTemplates.end()) {
-                    std::vector<size_t> comptimeIndices;
-                    for (size_t i = 0; i < tmplIt->second.params.size() && i < node.args.size(); i++) {
-                        if (tmplIt->second.params[i].isComptime) comptimeIndices.push_back(i);
-                    }
-                    std::vector<GenericArg> args;
-                    for (size_t idx : comptimeIndices) {
-                        rewriteExpr(node.args[idx], st, subst);
-                        const ast::Parameter& param = tmplIt->second.params[idx];
-                        if (param.type == "type") {
-                            auto* ident = std::get_if<ast::IdentifierExpr>(&node.args[idx].node);
-                            if (!ident) {
-                                addError(st, "argument " + std::to_string(idx) + " of '" + node.function +
-                                                 "' must be a type name");
-                                return;
-                            }
-                            std::string typeName = ident->name;
-                            if (subst.types) {
-                                auto it = subst.types->find(typeName);
-                                if (it != subst.types->end()) typeName = it->second;
-                            }
-                            args.push_back(GenericArg{true, typeName, ComptimeValue{}});
-                        } else {
-                            ComptimeEvaluator evaluator(*st.program, st.targetOs, st.targetArch, st.memMode);
-                            auto val = evaluator.eval(node.args[idx]);
-                            if (!val) {
-                                addError(st, "argument " + std::to_string(idx) + " of '" + node.function +
-                                                 "' must be a compile-time constant: " + evaluator.lastError());
-                                return;
-                            }
-                            args.push_back(GenericArg{false, "", *val});
-                        }
-                    }
-                    std::string mangled = instantiateFunction(node.function, args, st);
-                    for (auto it = comptimeIndices.rbegin(); it != comptimeIndices.rend(); ++it) {
-                        node.args.erase(node.args.begin() + static_cast<long>(*it));
-                    }
-                    node.function = mangled;
-                }
                 for (auto& a : node.args) rewriteExpr(a, st, subst);
+                auto tmplIt = st.functionTemplates.find(node.function);
+                if (tmplIt != st.functionTemplates.end() && node.args.size() == tmplIt->second.params.size()) {
+                    auto mangled = instantiateCallArgs(tmplIt->second, node.args, st);
+                    if (mangled) node.function = *mangled;
+                }
             } else if constexpr (std::is_same_v<T, ast::MethodCallExpr>) {
                 for (auto& a : node.args) rewriteExpr(a, st, subst);
             } else if constexpr (std::is_same_v<T, ast::ArrayAccessExpr>) {
@@ -630,21 +622,50 @@ void rewriteExpr(ast::Expression& e, MonoState& st, const GenSubst& subst) {
         e.node);
 }
 
-std::string instantiateFunction(const std::string& name, const std::vector<GenericArg>& args, MonoState& st) {
+std::optional<std::string> instantiateCallArgs(const ast::Function& tmpl, std::vector<ast::Expression>& callArgs,
+                                               MonoState& st) {
+    std::vector<size_t> comptimeIndices;
+    std::vector<GenericArg> args;
+    for (size_t idx = 0; idx < tmpl.params.size(); idx++) {
+        const ast::Parameter& param = tmpl.params[idx];
+        if (!param.isComptime) continue;
+        comptimeIndices.push_back(idx);
+        std::string what = "argument " + std::to_string(idx) + " of '" + tmpl.name + "'";
+        if (param.type == "type") {
+            auto* ident = std::get_if<ast::IdentifierExpr>(&callArgs[idx].node);
+            if (!ident) {
+                addError(st, what + " must be a type name");
+                return std::nullopt;
+            }
+            args.push_back(GenericArg{true, canonicalTypeName(ident->name), ComptimeValue{}});
+        } else {
+            ComptimeEvaluator evaluator(*st.program, st.targetOs, st.targetArch, st.memMode);
+            auto value = evaluator.eval(callArgs[idx]);
+            if (!value) {
+                addError(st, what + " must be a compile-time constant: " + evaluator.lastError());
+                return std::nullopt;
+            }
+            args.push_back(GenericArg{false, "", *value});
+        }
+    }
+    std::string mangled = instantiateFunction(tmpl, args, st);
+    for (auto it = comptimeIndices.rbegin(); it != comptimeIndices.rend(); ++it) {
+        callArgs.erase(callArgs.begin() + static_cast<long>(*it));
+    }
+    return mangled;
+}
+
+std::string instantiateFunction(const ast::Function& tmpl, const std::vector<GenericArg>& args, MonoState& st) {
+    const std::string& name = tmpl.name;
     std::vector<std::string> keys;
     for (auto& a : args) keys.push_back(argKey(a));
     std::string mangled = mangle(name, keys);
-    if (st.registeredFns.count(mangled)) return mangled;
-    if (st.inProgressFns.count(mangled)) {
+    std::string registryKey = tmpl.receiver ? tmpl.receiver->type + "." + mangled : mangled;
+    if (st.registeredFns.count(registryKey)) return mangled;
+    if (st.inProgressFns.count(registryKey)) {
         addError(st, "recursive generic instantiation of '" + name + "'");
         return mangled;
     }
-    auto tmplIt = st.functionTemplates.find(name);
-    if (tmplIt == st.functionTemplates.end()) {
-        addError(st, "'" + name + "' is not a declared generic function");
-        return mangled;
-    }
-    const ast::Function& tmpl = tmplIt->second;
 
     std::vector<const ast::Parameter*> comptimeParams;
     for (auto& p : tmpl.params) {
@@ -664,12 +685,13 @@ std::string instantiateFunction(const std::string& name, const std::vector<Gener
     }
     GenSubst subst{&typeSubst};
 
-    st.inProgressFns.insert(mangled);
+    st.inProgressFns.insert(registryKey);
     SourcePos savedPos = st.pos;
     st.pos = SourcePos{name, tmpl.line, tmpl.column};
 
     ast::Function concrete;
     concrete.name = mangled;
+    concrete.receiver = tmpl.receiver;
     concrete.isExported = tmpl.isExported;
     concrete.line = tmpl.line;
     concrete.column = tmpl.column;
@@ -682,13 +704,14 @@ std::string instantiateFunction(const std::string& name, const std::vector<Gener
     concrete.body = cloneStmts(tmpl.body);
     auto callerScopes = std::move(st.scopes);
     st.scopes = {std::move(values), ConstScope{}};
+    if (concrete.receiver) shadow(st, concrete.receiver->name);
     for (auto& p : concrete.params) shadow(st, p.name);
     for (auto& s : concrete.body) rewriteStmt(s, st, subst);
     st.scopes = std::move(callerScopes);
     st.pos = savedPos;
 
-    st.inProgressFns.erase(mangled);
-    st.registeredFns.insert(mangled);
+    st.inProgressFns.erase(registryKey);
+    st.registeredFns.insert(registryKey);
     st.newFunctions.push_back(std::move(concrete));
     return mangled;
 }
@@ -717,13 +740,23 @@ void declareConstants(std::vector<ast::ConstDecl>& decls, ConstScope& scope, Mon
 
 } // namespace
 
-std::vector<TypeError> monomorphizeGenerics(ast::Program& program, const std::string& targetOs,
-                                            const std::string& targetArch, const std::string& memMode) {
-    MonoState st;
-    st.program = &program;
-    st.targetOs = targetOs;
-    st.targetArch = targetArch;
-    st.memMode = memMode;
+struct Monomorphizer::Impl {
+    MonoState state;
+};
+
+Monomorphizer::Monomorphizer(ast::Program& program, std::string targetOs, std::string targetArch, std::string memMode)
+    : impl_(std::make_unique<Impl>()) {
+    impl_->state.program = &program;
+    impl_->state.targetOs = std::move(targetOs);
+    impl_->state.targetArch = std::move(targetArch);
+    impl_->state.memMode = std::move(memMode);
+}
+
+Monomorphizer::~Monomorphizer() = default;
+
+std::vector<TypeError> Monomorphizer::run() {
+    MonoState& st = impl_->state;
+    ast::Program& program = *st.program;
 
     for (auto& [modName, mod] : program.modules) {
         declareConstants(mod.consts, st.moduleConsts[modName], st, modName);
@@ -757,7 +790,12 @@ std::vector<TypeError> monomorphizeGenerics(ast::Program& program, const std::st
         for (auto& p : f.params) {
             if (p.isComptime) { isGeneric = true; break; }
         }
-        if (isGeneric) {
+        if (isGeneric && f.receiver) {
+            st.pos = SourcePos{f.name, f.line, f.column};
+            f.receiver->type = rewriteTypeString(f.receiver->type, st, nullptr);
+            std::string key = f.receiver->type + "." + f.name;
+            st.methodTemplates[key] = std::move(f);
+        } else if (isGeneric) {
             std::string fname = f.name;
             st.functionTemplates[fname] = std::move(f);
         } else {
@@ -771,9 +809,48 @@ std::vector<TypeError> monomorphizeGenerics(ast::Program& program, const std::st
         for (auto& f : mod.functions) rewriteFunction(f, st, st.moduleConsts[modName]);
     }
 
-    for (auto& s : st.newStructs) program.structs.push_back(std::move(s));
-    for (auto& f : st.newFunctions) program.functions.push_back(std::move(f));
-    return std::move(st.errors);
+    for (auto& s : takeStructs()) program.structs.push_back(std::move(s));
+    for (auto& f : takeFunctions()) program.functions.push_back(std::move(f));
+    return takeErrors();
 }
+
+const ast::Function* Monomorphizer::functionTemplate(const std::string& name) const {
+    auto found = impl_->state.functionTemplates.find(name);
+    return found == impl_->state.functionTemplates.end() ? nullptr : &found->second;
+}
+
+const ast::Function* Monomorphizer::methodTemplate(const std::string& structName, const std::string& method) const {
+    auto found = impl_->state.methodTemplates.find(structName + "." + method);
+    return found == impl_->state.methodTemplates.end() ? nullptr : &found->second;
+}
+
+const GenericOrigin* Monomorphizer::structOrigin(const std::string& structName) const {
+    auto found = impl_->state.origins.find(structName);
+    return found == impl_->state.origins.end() ? nullptr : &found->second;
+}
+
+std::optional<std::string> Monomorphizer::instantiate(const ast::Function& tmpl,
+                                                      const std::vector<std::string>& typeArgs) {
+    std::vector<GenericArg> args;
+    for (auto& type : typeArgs) args.push_back(GenericArg{true, canonicalTypeName(type), ComptimeValue{}});
+    size_t errorsBefore = impl_->state.errors.size();
+    std::string mangled = instantiateFunction(tmpl, args, impl_->state);
+    if (impl_->state.errors.size() != errorsBefore) return std::nullopt;
+    return mangled;
+}
+
+std::optional<std::string> Monomorphizer::instantiateExplicit(const ast::Function& tmpl,
+                                                              std::vector<ast::Expression>& callArgs) {
+    size_t errorsBefore = impl_->state.errors.size();
+    auto mangled = instantiateCallArgs(tmpl, callArgs, impl_->state);
+    if (impl_->state.errors.size() != errorsBefore) return std::nullopt;
+    return mangled;
+}
+
+std::vector<ast::StructDecl> Monomorphizer::takeStructs() { return std::exchange(impl_->state.newStructs, {}); }
+
+std::vector<ast::Function> Monomorphizer::takeFunctions() { return std::exchange(impl_->state.newFunctions, {}); }
+
+std::vector<TypeError> Monomorphizer::takeErrors() { return std::exchange(impl_->state.errors, {}); }
 
 } // namespace agn::parser

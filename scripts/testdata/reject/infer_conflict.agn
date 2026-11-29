@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+func first(comptime T type, a T, b T) T {
+    return a
+}
+
+func main() {
+    var n int = 1
+    var x = first(n, "two")
+}

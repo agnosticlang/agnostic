@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+struct Box<T> {
+    value T
+}
+
+struct Counter {
+    total int
+}
+
+enum Color {
+    Red, Green
+}
+
+func identity(comptime T type, x T) T {
+    return x
+}
+
+func larger(comptime T type, a T, b T) T {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+func unbox(comptime T type, b Box<T>) T {
+    return b.value
+}
+
+func wrap(comptime T type, x T) Box<T> {
+    return Box<T>{value: x}
+}
+
+func apply(comptime T type, f func(T) T, x T) T {
+    return f(x)
+}
+
+func deref(comptime T type, p *T) T {
+    return *p
+}
+
+func countdown(comptime T type, x T) T {
+    if x > 0 {
+        return countdown(x - 1)
+    }
+    return x
+}
+
+func twice(comptime T type, x T) T {
+    return identity(identity(T, x))
+}
+
+func (c Counter) add(comptime N int, x int) int {
+    c.total = c.total + x * N
+    return c.total
+}
+
+func (c Counter) pick(comptime T type, x T) T {
+    return identity(x)
+}
+
+func scaled(comptime K int, c Counter) int {
+    return c.add(K, 1)
+}
+
+func main() {
+    stdio.Println(identity(7))
+    stdio.Println(identity(int, 8))
+    var small u8 = 3
+    stdio.Println(larger(small, 200) as int)
+    var b Box<int> = wrap(5)
+    stdio.Println(unbox(b))
+    var inc func(int) int = func(v int) int {
+        return v + 1
+    }
+    stdio.Println(apply(inc, 9))
+    var n int = 11
+    stdio.Println(deref(&n))
+    stdio.Println(countdown(3))
+    stdio.Println(twice(12))
+    stdio.PrintlnStr(identity("text"))
+    stdio.Println(identity(Color.Green) as int)
+    var c Counter = Counter{total: 0}
+    stdio.Println(c.add(3, 5))
+    stdio.Println(c.add(10, 1))
+    stdio.Println(c.pick(13))
+    stdio.Println(c.pick(int, 14))
+    stdio.Println(scaled(100, c))
+}

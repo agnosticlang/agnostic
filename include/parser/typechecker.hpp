@@ -4,7 +4,10 @@
 
 #include "ast/ast.hpp"
 #include "parser/comptime_eval.hpp"
+#include "parser/diagnostics.hpp"
+#include "parser/monomorphize.hpp"
 
+#include <deque>
 #include <memory>
 #include <optional>
 #include <string>
@@ -37,13 +40,6 @@ struct Type {
     bool operator==(const Type& other) const;
 };
 
-struct TypeError {
-    std::string message;
-    std::string location;
-    size_t line = 0;
-    size_t column = 0;
-};
-
 struct FunctionSignature {
     std::optional<std::pair<std::string, Type>> receiver;
     std::vector<std::pair<std::string, Type>> params;
@@ -52,8 +48,8 @@ struct FunctionSignature {
 
 class TypeChecker {
 public:
-    TypeChecker(std::string targetOs = "linux", std::string targetArch = "x86_64",
-                std::string memMode = "arc");
+    explicit TypeChecker(Monomorphizer& monomorphizer, std::string targetOs = "linux",
+                         std::string targetArch = "x86_64", std::string memMode = "arc");
 
     bool checkProgram(ast::Program& program);
     const std::vector<TypeError>& errors() const { return errors_; }
@@ -97,6 +93,19 @@ private:
 
     std::optional<Type> lookupVar(const std::string& name);
     void declareVar(const std::string& name, const Type& type);
+
+    using TypeBindings = std::unordered_map<std::string, std::string>;
+
+    std::optional<std::string> resolveGenericCall(const ast::Function& tmpl, std::vector<ast::Expression>& args,
+                                                  std::vector<Type>& argTypes);
+    void inferTypes(const std::string& pattern, const Type& actual, const std::vector<std::string>& params,
+                    TypeBindings& bindings);
+    void absorbInstantiations();
+    void checkPendingInstantiations();
+
+    Monomorphizer& monomorphizer_;
+    std::deque<ast::Function> pendingFunctions_;
+    std::vector<ast::StructDecl> pendingStructs_;
 
     Type unifyOperands(ast::BinaryExpr& bin, const Type& l, const Type& r);
     void expectBool(const Type& type, const std::string& what);

@@ -238,6 +238,8 @@ expect_llvm_run branch_returns "scripts/testdata/branch_returns_test.agn" "a"
 expect_gcc_run branch_returns "scripts/testdata/branch_returns_test.agn" "a"
 expect_llvm_run enum_match "scripts/testdata/modules/enum_match_test.agn" "$(printf '4\n3\n2\n0\nzero\nsmall\nlimit\nother\n3\ntrue')"
 expect_gcc_run enum_match "scripts/testdata/modules/enum_match_test.agn" "$(printf '4\n3\n2\n0\nzero\nsmall\nlimit\nother\n3\ntrue')"
+expect_llvm_run comptime_infer "scripts/testdata/comptime_infer_test.agn" "$(printf '7\n8\n200\n5\n10\n11\n0\n12\ntext\n1\n15\n25\n13\n14\n125')"
+expect_gcc_run comptime_infer "scripts/testdata/comptime_infer_test.agn" "$(printf '7\n8\n200\n5\n10\n11\n0\n12\ntext\n1\n15\n25\n13\n14\n125')"
 
 expect_freebsd_compile closures "examples/closures.agn"
 expect_freebsd_compile structs "examples/structs.agn"
@@ -379,5 +381,7 @@ expect_reject match_duplicate "scripts/testdata/reject/match_duplicate.agn" "dup
 expect_reject enum_to_int "scripts/testdata/reject/enum_to_int.agn" "declared as i64, initialized with Color (convert explicitly with 'as i64')"
 expect_reject int_to_enum "scripts/testdata/reject/int_to_enum.agn" "expected Color, got i64"
 expect_reject enum_unknown_variant "scripts/testdata/reject/enum_unknown_variant.agn" "enum 'Color' has no variant 'Gren' (did you mean 'Green'?)"
+expect_reject infer_conflict "scripts/testdata/reject/infer_conflict.agn" "conflicting types for 'T': i64 and string"
+expect_reject infer_unbound "scripts/testdata/reject/infer_unbound.agn" "cannot infer type argument 'T' of 'get'"
 
 exit $fail

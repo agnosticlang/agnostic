@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+func zero(comptime T type) T {
+    var x T
+    return x
+}
+
+func get(comptime T type, n int) int {
+    return n
+}
+
+func main() {
+    var x = get(1)
+}
