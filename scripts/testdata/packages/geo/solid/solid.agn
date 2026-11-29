@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package solid
+
+import "geo"
+
+pub struct Cube {
+    corner geo.Point
+}
+
+pub func New() Cube {
+    return Cube{corner: geo.Make(1, 2)}
+}
+
+pub func (c Cube) Volume() int {
+    return c.corner.Sum()
+}

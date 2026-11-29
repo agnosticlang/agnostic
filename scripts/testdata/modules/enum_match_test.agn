@@ -13,7 +13,7 @@ enum Shape {
 
 struct Item {
     shape Shape
-    color Color
+    color colors.Color
 }
 
 const LIMIT = 10

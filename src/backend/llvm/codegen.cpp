@@ -76,7 +76,6 @@ struct Codegen::Impl {
     llvm::Value* curEnv = nullptr;
     Type curReturnType{TypeKind::Void};
     bool curIsMain = false;
-    std::string currentModulePrefix;
     std::vector<std::pair<llvm::BasicBlock*, llvm::BasicBlock*>> loopStack; // {continueTarget, breakTarget}
     std::unordered_map<std::string, LocalVar> locals;
     using Owned = std::vector<std::pair<llvm::Value*, Type>>;
@@ -217,8 +216,12 @@ struct Codegen::Impl {
     }
 
     static std::string mangleName(const std::string& key) {
-        std::string out = "agn_" + key;
-        for (auto& c : out) if (c == '.') c = '_';
+        std::string out = "agn_";
+        for (char c : key) {
+            if (c == '_') out += "_1";
+            else if (c == '.') out += "_0";
+            else out += c;
+        }
         return out;
     }
 
@@ -231,9 +234,12 @@ struct Codegen::Impl {
         return llvm::FunctionType::get(llvmType(sig.returnType), params, false);
     }
 
+    static bool isStub(const ast::Function& f) { return f.module == "stdio" || f.module == "os"; }
+
     void declareFunctions(ast::Program& program) {
         for (auto& f : program.functions) {
-            std::string key = ast::functionKey(f, "");
+            if (isStub(f)) continue;
+            std::string key = ast::functionKey(f);
             auto& sig = checker.functions().at(key);
             if (f.name == "main" && !f.receiver) {
                 auto* fnType = llvm::FunctionType::get(i32Ty, {}, false);
@@ -244,34 +250,18 @@ struct Codegen::Impl {
             functionTable[key] =
                 llvm::Function::Create(fnType, llvm::Function::InternalLinkage, mangleName(key), mod.get());
         }
-
-        for (auto& [modName, module] : program.modules) {
-            if (modName == "stdio" || modName == "os") continue;
-            for (auto& f : module.functions) {
-                if (!f.isExported) continue;
-                std::string key = ast::functionKey(f, modName);
-                auto& sig = checker.functions().at(key);
-                auto* fnType = fnTypeFor(sig, true);
-                functionTable[key] =
-                    llvm::Function::Create(fnType, llvm::Function::InternalLinkage, mangleName(key), mod.get());
-            }
-        }
     }
 
     void defineAllFunctionBodies(ast::Program& program) {
-        for (auto& f : program.functions) defineFunction(f, "");
-        for (auto& [modName, module] : program.modules) {
-            if (modName == "stdio" || modName == "os") continue;
-            for (auto& f : module.functions) {
-                if (f.isExported) defineFunction(f, modName);
-            }
+        for (auto& f : program.functions) {
+            if (!isStub(f)) defineFunction(f);
         }
     }
 
     void emitExportWrappers(ast::Program& program) {
         for (auto& f : program.functions) {
-            if (f.receiver || f.name == "main" || !f.isExported) continue;
-            std::string key = ast::functionKey(f, "");
+            if (f.receiver || f.name == "main" || !f.isExported || !f.module.empty()) continue;
+            std::string key = ast::functionKey(f);
             auto& sig = checker.functions().at(key);
             llvm::Function* inner = functionTable.at(key);
 
@@ -659,17 +649,16 @@ struct Codegen::Impl {
         return entryBuilder.CreateAlloca(type, nullptr, name);
     }
 
-    void defineFunction(ast::Function& f, const std::string& modulePrefix) {
-        std::string key = ast::functionKey(f, modulePrefix);
+    void defineFunction(ast::Function& f) {
+        std::string key = ast::functionKey(f);
         llvm::Function* fn = functionTable.at(key);
-        bool isMain = (f.name == "main" && !f.receiver && modulePrefix.empty());
+        bool isMain = (f.name == "main" && !f.receiver);
         auto& sig = checker.functions().at(key);
 
         auto* savedFn = curFn;
         auto* savedEnv = curEnv;
         Type savedRet = curReturnType;
         bool savedIsMain = curIsMain;
-        std::string savedModulePrefix = currentModulePrefix;
         auto savedDrops = std::move(dropScopes);
         auto savedTemps = std::move(temps);
         auto savedLoopDrops = std::move(loopDropDepths);
@@ -684,7 +673,6 @@ struct Codegen::Impl {
         curFn = fn;
         curReturnType = sig.returnType;
         curIsMain = isMain;
-        currentModulePrefix = modulePrefix;
 
         auto* entry = llvm::BasicBlock::Create(ctx, "entry", fn);
         builder.SetInsertPoint(entry);
@@ -734,7 +722,6 @@ struct Codegen::Impl {
         curEnv = savedEnv;
         curReturnType = savedRet;
         curIsMain = savedIsMain;
-        currentModulePrefix = savedModulePrefix;
         dropScopes = std::move(savedDrops);
         temps = std::move(savedTemps);
         loopDropDepths = std::move(savedLoopDrops);
@@ -1487,22 +1474,9 @@ struct Codegen::Impl {
     }
 
     TypedValue genCall(const std::string& name, std::vector<ast::Expression>& argExprs) {
-        if (currentModulePrefix == "string" &&
-            (name == "len" || name == "compare" || name == "concat" || name == "indexOf" ||
-             name == "contains" || name == "startsWith" || name == "endsWith" || name == "charAt" ||
-             name == "substr" || name == "toUpper" || name == "toLower")) {
-            return genStringCall(name, argExprs);
-        }
-
-        std::string resolvedName = name;
-        if (!currentModulePrefix.empty() && locals.find(name) == locals.end()) {
-            std::string qualified = currentModulePrefix + "." + name;
-            if (checker.functions().count(qualified)) resolvedName = qualified;
-        }
-
-        auto fit = checker.functions().find(resolvedName);
+        auto fit = checker.functions().find(name);
         if (fit != checker.functions().end()) {
-            llvm::Function* fn = functionTable.at(resolvedName);
+            llvm::Function* fn = functionTable.at(name);
             std::vector<llvm::Value*> args;
             args.push_back(llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(ptrTy)));
             for (size_t i = 0; i < argExprs.size(); i++) {

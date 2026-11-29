@@ -232,6 +232,10 @@ expect_gcc_run numeric_conversions "scripts/testdata/numeric_conversions_test.ag
 
 expect_llvm_run module_structs "scripts/testdata/modules/module_structs_test.agn" "5"
 expect_gcc_run module_structs "scripts/testdata/modules/module_structs_test.agn" "5"
+for backend in llvm gcc; do
+    expect_limited_run folders "scripts/testdata/packages/folders_test.agn" "$(printf '12714\nab\n120002\nnmxy\n120\n21\n2')" "$backend" 262144
+done
+expect_windows_run folders "scripts/testdata/packages/folders_test.agn" "$(printf '12714\nab\n120002\nnmxy\n120\n21\n2')"
 expect_llvm_run constants "scripts/testdata/modules/constants_test.agn" "$(printf '7\n42\n200\nagn\n7\n2\n10')"
 expect_gcc_run constants "scripts/testdata/modules/constants_test.agn" "$(printf '7\n42\n200\nagn\n7\n2\n10')"
 expect_llvm_run branch_returns "scripts/testdata/branch_returns_test.agn" "a"
@@ -575,4 +579,24 @@ expect_reject enum_struct_literal "scripts/testdata/reject/enum_struct_literal.a
 expect_reject enum_contains_itself "scripts/testdata/reject/enum_contains_itself.agn" "enum 'List' contains itself by value (use a Box)"
 expect_reject enum_generic "scripts/testdata/reject/enum_generic.agn" "generic enums are not supported"
 expect_reject match_own_int "scripts/testdata/reject/match_own_int.agn" "'match own' needs an enum with data"
+expect_reject module_private_function "scripts/testdata/reject/module_private_function.agn" "'helper' in module 'lib' is private"
+expect_reject module_private_constant "scripts/testdata/reject/module_private_constant.agn" "'secret' in module 'lib' is private"
+expect_reject module_private_type "scripts/testdata/reject/module_private_type.agn" "'Hidden' in module 'lib' is private"
+expect_reject module_private_literal "scripts/testdata/reject/module_private_literal.agn" "'Hidden' in module 'lib' is private"
+expect_reject module_private_enum "scripts/testdata/reject/module_private_enum.agn" "'Mode' in module 'lib' is private"
+expect_reject module_private_method "scripts/testdata/reject/module_private_method.agn" "method 'private' of 'lib.Visible' is private"
+expect_reject module_unqualified_type "scripts/testdata/reject/module_unqualified_type.agn" "unknown type 'Visible'"
+expect_reject module_unqualified_call "scripts/testdata/reject/module_unqualified_call.agn" "function 'Get' not declared"
+expect_reject module_transitive_constant "scripts/testdata/reject/module_transitive_constant.agn" "module 'lib' is not imported"
+expect_reject module_transitive_type "scripts/testdata/reject/module_transitive_type.agn" "'lib' is not an imported module"
+expect_reject module_foreign_method "scripts/testdata/reject/module_foreign_method.agn" "a method must be declared in the module of its type"
+expect_reject module_alias_clash "scripts/testdata/reject/module_alias_clash.agn" "two imports are named 'lib'"
+expect_reject module_package_name "scripts/testdata/reject/module_package_name.agn" "files in this folder must declare 'package wrong'"
+expect_reject module_shadows_stdlib "scripts/testdata/reject/module_shadows_stdlib.agn" "both in the project and in the standard library"
+expect_reject module_single_file "scripts/testdata/reject/module_single_file.agn" "a module is a folder"
+expect_reject module_path_escape "scripts/testdata/reject/module_path_escape.agn" "is not a module path"
+expect_reject module_unknown_function "scripts/testdata/reject/module_unknown_function.agn" "module 'lib' has no function 'Gett'"
+expect_reject module_unknown_constant "scripts/testdata/reject/module_unknown_constant.agn" "module 'lib' has no constant 'Opem'"
+expect_reject module_unknown_type "scripts/testdata/reject/module_unknown_type.agn" "module 'lib' has no type 'Visibl'"
+expect_reject module_uses_main "scripts/testdata/reject/module_uses_main.agn" "type 'Mine' is not declared in module 'leak'"
 exit $fail

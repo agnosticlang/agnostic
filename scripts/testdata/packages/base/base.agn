@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package base
+
+pub const UNIT = 10
+
+pub struct Config {
+    name string
+}
+
+pub func Twice(v int) int {
+    return v * 2
+}

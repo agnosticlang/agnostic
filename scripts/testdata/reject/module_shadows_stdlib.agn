@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
 
-package colors
+package main
 
-enum Color {
-    Red, Green, Blue
-}
-
-pub func Pick() Color {
-    return Color.Blue
-}
+import "math"
+func main() {}

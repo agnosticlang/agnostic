@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+import "geo"
+import "ui"
+import "geo/solid" as s3
+import "base"
+
+struct Point {
+    z int
+}
+
+struct Config {
+    where geo.Point
+    boxes Vec<ui.Config>
+}
+
+func Make(z int) Point {
+    return Point{z: z}
+}
+
+func show(p geo.Pair<geo.Point>, all []ui.Config) int {
+    return p.first.Sum() + all.len
+}
+
+func main() {
+    var p geo.Point = geo.Make(2, 3)
+    var own Point = Make(7)
+    var cfg Config
+    cfg.where = geo.Point{x: 1, y: 2}
+    cfg.boxes.push(ui.Make("a" ++ "b"))
+    cfg.boxes.push(ui.Config{title: ui.Point{label: "c"}})
+    var pair = geo.Pair<geo.Point>{first: p, second: cfg.where}
+    stdio.Println(p.Sum() * 1000 + own.z * 100 + show(pair, cfg.boxes[:]))
+    stdio.PrintlnStr(cfg.boxes[0].title.label)
+    var shape = geo.Shape.Dot(p)
+    var empty = geo.Shape.Empty
+    var named = geo.Shape.Named("n" ++ "m", base.Config{name: "x" ++ "y"})
+    stdio.Println(geo.Area(shape) * 10000 + geo.Area(empty) + geo.Area(named))
+    match own named {
+        geo.Shape.Named(label, config) { stdio.PrintlnStr(label ++ config.name) }
+        else {}
+    }
+    var color geo.Color = geo.Color.Red
+    match geo.Favorite() {
+        geo.Color.Green { stdio.Println(color as int + geo.ORIGIN * 10 + base.UNIT) }
+        geo.Color.Red {}
+    }
+    var cube s3.Cube = s3.New()
+    stdio.Println(cube.Volume() + geo.Largest(int, 4, 9) + geo.Run())
+    var many Vec<geo.Point>
+    many.push(geo.Make(1, 1))
+    stdio.Println(geo.Area(geo.Shape.Many(many)))
+}

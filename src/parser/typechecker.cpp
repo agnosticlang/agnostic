@@ -355,8 +355,8 @@ void TypeChecker::checkParameterType(const Type& type, ast::ParamMode mode) {
 }
 
 void TypeChecker::registerStruct(const ast::StructDecl& decl) {
-    std::string savedPrefix = currentModulePrefix_;
-    currentModulePrefix_ = decl.module;
+    std::string savedFile = currentFile_;
+    currentFile_ = decl.file;
     std::vector<std::pair<std::string, Type>> fields;
     for (auto& f : decl.fields) {
         currentLine_ = f.line;
@@ -367,7 +367,7 @@ void TypeChecker::registerStruct(const ast::StructDecl& decl) {
         rejectSlice(fields.back().second, "stored in a struct field");
     }
     structs_[decl.name] = std::move(fields);
-    currentModulePrefix_ = savedPrefix;
+    currentFile_ = savedFile;
 }
 
 bool TypeChecker::structContains(const std::string& outer, const std::string& target,
@@ -384,7 +384,10 @@ bool TypeChecker::structContains(const std::string& outer, const std::string& ta
 
 void TypeChecker::registerFunctionSignature(const std::string& key, const ast::Function& func) {
     currentFunction_ = key;
+    currentFile_ = func.file;
     FunctionSignature sig;
+    sig.module = func.module;
+    sig.isExported = func.isExported;
     if (func.receiver) {
         currentLine_ = func.receiver->line;
         currentColumn_ = func.receiver->column;
@@ -591,11 +594,6 @@ std::string TypeChecker::missingFunctionMessage(const std::string& object, const
     }
     if (variable) return "'" + object + "' has type " + variable->toString() + ", which has no methods";
     if (objectKnown) {
-        for (auto& function : program_->modules.at(object).functions) {
-            if (function.name == member && !function.isExported) {
-                return "'" + member + "' in module '" + object + "' is private, declare it with 'pub'";
-            }
-        }
         return "module '" + object + "' has no function '" + member + "'" + suggestion;
     }
     for (const char* module : {"stdio", "math", "string", "os"}) {
@@ -634,7 +632,7 @@ Type TypeChecker::unifyOperands(ast::BinaryExpr& bin, const Type& l, const Type&
 
 void TypeChecker::addError(const std::string& message) {
     errors_.push_back(TypeError{monomorphizer_.sourceNames(message), monomorphizer_.sourceNames(currentFunction_),
-                                currentLine_, currentColumn_, currentModulePrefix_});
+                                currentLine_, currentColumn_, currentFile_});
 }
 
 std::string TypeChecker::didYouMean(const std::string& name, const std::vector<std::string>& candidates) const {
@@ -684,6 +682,7 @@ std::vector<std::string> TypeChecker::fieldNames(const std::string& structName) 
 
 void TypeChecker::registerEnums(const std::vector<ast::EnumDecl>& enums) {
     for (auto& decl : enums) {
+        currentFile_ = decl.file;
         currentLine_ = decl.line;
         currentColumn_ = decl.column;
         if (decl.variants.empty()) addError("enum '" + decl.name + "' has no variants");
@@ -738,7 +737,7 @@ bool TypeChecker::checkProgram(ast::Program& program) {
     for (auto& s : program.structs) {
         currentLine_ = s.line;
         currentColumn_ = s.column;
-        currentModulePrefix_ = s.module;
+        currentFile_ = s.file;
         if (namedType(s.name).kind != TypeKind::Unknown && !structs_.count(s.name)) {
             addError("'" + s.name + "' is a built-in type name");
         }
@@ -748,25 +747,25 @@ bool TypeChecker::checkProgram(ast::Program& program) {
             addError(std::string(s.isEnum ? "type '" : "struct '") + s.name + "' declared more than once");
         }
     }
-    currentModulePrefix_.clear();
     registerEnums(program.enums);
     for (auto& s : program.structs) registerStruct(s);
     for (auto& s : program.structs) {
         std::unordered_set<std::string> visited;
         currentLine_ = s.line;
         currentColumn_ = s.column;
-        currentModulePrefix_ = s.module;
+        currentFile_ = s.file;
         if (structContains(s.name, s.name, visited)) {
             addError(std::string(s.isEnum ? "enum" : "struct") + " '" + s.name +
                       "' contains itself by value (use a Box)");
         }
     }
-    currentModulePrefix_.clear();
+    currentFile_.clear();
     if (!errors_.empty()) return false;
 
     for (auto& f : program.functions) {
-        std::string key = ast::functionKey(f, "");
+        std::string key = ast::functionKey(f);
         if (functions_.count(key)) {
+            currentFile_ = f.file;
             currentLine_ = f.line;
             currentColumn_ = f.column;
             addError("function '" + key + "' is declared more than once");
@@ -776,21 +775,10 @@ bool TypeChecker::checkProgram(ast::Program& program) {
         if (key == "main") checkMainSignature(f);
     }
     if (!errors_.empty()) return false;
-    for (auto& [modName, mod] : program.modules) {
-        moduleNames_.push_back(modName);
-        currentModulePrefix_ = modName;
-        for (auto& f : mod.functions) {
-            if (f.isExported) registerFunctionSignature(ast::functionKey(f, modName), f);
-        }
-    }
-    currentModulePrefix_.clear();
+    for (auto& mod : program.modules) moduleNames_.push_back(mod.name);
+    currentFile_.clear();
 
-    for (auto& f : program.functions) checkFunctionBody(f, ast::functionKey(f, ""));
-    for (auto& [modName, mod] : program.modules) {
-        for (auto& f : mod.functions) {
-            if (f.isExported) checkFunctionBody(f, ast::functionKey(f, modName), modName);
-        }
-    }
+    for (auto& f : program.functions) checkFunctionBody(f, ast::functionKey(f));
 
     checkPendingInstantiations();
     if (!errors_.empty()) return false;
@@ -798,9 +786,10 @@ bool TypeChecker::checkProgram(ast::Program& program) {
     return true;
 }
 
-void TypeChecker::checkFunctionBody(ast::Function& func, const std::string& key, const std::string& modulePrefix) {
+void TypeChecker::checkFunctionBody(ast::Function& func, const std::string& key) {
     currentFunction_ = key;
-    currentModulePrefix_ = modulePrefix;
+    currentModule_ = func.module;
+    currentFile_ = func.file;
     comptimeEval_.reset();
     scopeStack_.clear();
     scopeStack_.push_back(ScopeFrame{});
@@ -827,7 +816,8 @@ void TypeChecker::checkFunctionBody(ast::Function& func, const std::string& key,
 
     scopeStack_.pop_back();
     currentFunction_.clear();
-    currentModulePrefix_.clear();
+    currentModule_.clear();
+    currentFile_.clear();
 }
 
 void TypeChecker::checkBlock(std::vector<ast::Statement>& body) {
@@ -1444,7 +1434,7 @@ std::optional<std::string> TypeChecker::resolveGenericCall(const ast::Function& 
     }
 
     for (auto& error : monomorphizer_.takeErrors()) {
-        errors_.push_back(TypeError{error.message, currentFunction_, currentLine_, currentColumn_});
+        errors_.push_back(TypeError{error.message, currentFunction_, currentLine_, currentColumn_, currentFile_});
     }
     absorbInstantiations();
     return concrete;
@@ -1454,6 +1444,7 @@ void TypeChecker::absorbInstantiations() {
     auto structs = monomorphizer_.takeStructs();
     for (auto& s : structs) structs_[s.name] = {};
     std::string savedFunction = currentFunction_;
+    std::string savedFile = currentFile_;
     size_t savedLine = currentLine_;
     size_t savedColumn = currentColumn_;
     for (auto& s : structs) {
@@ -1461,10 +1452,11 @@ void TypeChecker::absorbInstantiations() {
         pendingStructs_.push_back(std::move(s));
     }
     for (auto& f : monomorphizer_.takeFunctions()) {
-        registerFunctionSignature(ast::functionKey(f, ""), f);
+        registerFunctionSignature(ast::functionKey(f), f);
         pendingFunctions_.push_back(std::move(f));
     }
     currentFunction_ = savedFunction;
+    currentFile_ = savedFile;
     currentLine_ = savedLine;
     currentColumn_ = savedColumn;
 }
@@ -1474,7 +1466,7 @@ void TypeChecker::checkPendingInstantiations() {
     while (!pendingFunctions_.empty()) {
         ast::Function function = std::move(pendingFunctions_.front());
         pendingFunctions_.pop_front();
-        checkFunctionBody(function, ast::functionKey(function, ""));
+        checkFunctionBody(function, ast::functionKey(function));
         checked.push_back(std::move(function));
     }
     comptimeEval_.reset();
@@ -1983,10 +1975,6 @@ Type TypeChecker::checkExpressionNode(ast::Expression& expr) {
             return result;
         }
         std::string resolvedName = n->function;
-        if (!currentModulePrefix_.empty() && !lookupVar(n->function)) {
-            std::string qualified = currentModulePrefix_ + "." + n->function;
-            if (functions_.count(qualified)) resolvedName = qualified;
-        }
 
         std::vector<Type> checkedTypes;
         const ast::Function* tmpl = monomorphizer_.functionTemplate(resolvedName);
@@ -2159,6 +2147,9 @@ Type TypeChecker::checkExpressionNode(ast::Expression& expr) {
             return Type{TypeKind::Unknown};
         }
         auto& sig = it->second;
+        if (isMethod && !sig.isExported && sig.module != currentModule_) {
+            addError("method '" + n->member + "' of '" + localType->structName + "' is private, declare it with 'pub'");
+        }
         if (sig.isUnsafe) requireUnsafe("calling unsafe function '" + key + "'");
         if (isMethod && sig.receiverMode == ast::ParamMode::Mut && !receiverRoot.empty()) {
             requireMutable(receiverRoot, "call a 'mut' method on");

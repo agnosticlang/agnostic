@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package geo
+
+import "base"
+
+func scale(v int) int {
+    return base.Twice(v) / 2 * SCALE
+}
+
+pub struct Pair<T> {
+    first T
+    second T
+}
+
+pub func Largest(comptime T type, a T, b T) T {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+pub func Area(s Shape) int {
+    match s {
+        Shape.Dot(p) { return p.Sum() }
+        Shape.Many(all) { return all.len * Largest(int, scale(1), 1) }
+        Shape.Named(_, config) {
+            var copy Point = Make(1, 1)
+            return copy.bias()
+        }
+        Shape.Empty { return 0 }
+    }
+}
+
+pub func Favorite() Color {
+    return Color.Green
+}
+
+pub func Apply(f func(int) -> int) int {
+    return f(SCALE)
+}
+
+pub func Run() int {
+    var f func(int) -> int = scale
+    return Apply(func(v int) -> int { return scale(v) })
+}

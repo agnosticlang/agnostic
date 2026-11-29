@@ -3,13 +3,13 @@
 
 package result
 
-struct Result<T, E> {
+pub struct Result<T, E> {
     ok bool
     value T
     err E
 }
 
-struct Option<T> {
+pub struct Option<T> {
     some bool
     value T
 }

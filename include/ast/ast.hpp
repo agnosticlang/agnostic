@@ -219,6 +219,7 @@ struct ConstDecl {
     bool isExported = false;
     size_t line = 0;
     size_t column = 0;
+    std::string file;
 };
 
 struct AssignmentStmt { std::string name; Expression value; };
@@ -292,11 +293,12 @@ struct Function {
     size_t line = 0;
     size_t column = 0;
     bool isUnsafe = false;
+    std::string module;
+    std::string file;
 };
 
-inline std::string functionKey(const Function& f, const std::string& modulePrefix) {
-    if (f.receiver) return f.receiver->type + "." + f.name;
-    return modulePrefix.empty() ? f.name : modulePrefix + "." + f.name;
+inline std::string functionKey(const Function& f) {
+    return f.receiver ? f.receiver->type + "." + f.name : f.name;
 }
 
 struct StructDecl {
@@ -307,6 +309,8 @@ struct StructDecl {
     size_t column = 0;
     std::string module;
     bool isEnum = false;
+    bool isExported = false;
+    std::string file;
 };
 
 struct EnumDecl {
@@ -314,8 +318,10 @@ struct EnumDecl {
     std::vector<std::string> variants;
     std::vector<size_t> payloadSizes;
     bool hasData = false;
+    bool isExported = false;
     size_t line = 0;
     size_t column = 0;
+    std::string file;
 };
 
 struct Import {
@@ -325,7 +331,6 @@ struct Import {
 
 struct Module {
     std::string name;
-    std::vector<Function> functions;
     std::vector<ConstDecl> consts;
 };
 
@@ -336,7 +341,7 @@ struct Program {
     std::vector<StructDecl> structs;
     std::vector<EnumDecl> enums;
     std::vector<ConstDecl> consts;
-    std::unordered_map<std::string, Module> modules;
+    std::vector<Module> modules;
 };
 
 } // namespace agn::ast

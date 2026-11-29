@@ -49,6 +49,8 @@ struct FunctionSignature {
     std::vector<ast::ParamMode> modes;
     ast::ParamMode receiverMode = ast::ParamMode::Read;
     bool isUnsafe = false;
+    std::string module;
+    bool isExported = false;
 
     ast::ParamMode mode(size_t i) const { return i < modes.size() ? modes[i] : ast::ParamMode::Read; }
     bool passedByReference(size_t i) const {
@@ -102,7 +104,7 @@ private:
                         std::unordered_set<std::string>& visited) const;
     void registerFunctionSignature(const std::string& key, const ast::Function& func);
 
-    void checkFunctionBody(ast::Function& func, const std::string& key, const std::string& modulePrefix = "");
+    void checkFunctionBody(ast::Function& func, const std::string& key);
     void checkStatement(ast::Statement& stmt);
     void checkBlock(std::vector<ast::Statement>& body);
     void checkComptimeBody(std::vector<ast::Statement>& body);
@@ -227,7 +229,8 @@ private:
     int loopDepth_ = 0;
     std::vector<TypeError> errors_;
     std::string currentFunction_;
-    std::string currentModulePrefix_;
+    std::string currentModule_;
+    std::string currentFile_;
     size_t currentLine_ = 0;
     size_t currentColumn_ = 0;
 

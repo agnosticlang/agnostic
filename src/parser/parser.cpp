@@ -76,6 +76,12 @@ ast::Program Parser::parse() {
         if (current().kind != TokenKind::String) error("expected import path string");
         imports.push_back(ast::Import{current().text, std::nullopt});
         advance();
+        if (current().kind == TokenKind::As) {
+            advance();
+            if (current().kind != TokenKind::Identifier) error("expected a name after 'as'");
+            imports.back().alias = current().text;
+            advance();
+        }
         skipNewlines();
     }
 
@@ -86,10 +92,16 @@ ast::Program Parser::parse() {
     while (current().kind != TokenKind::Eof) {
         skipNewlines();
         if (current().kind == TokenKind::Eof) break;
+        bool isPublicType = isWord(0, "pub") && (peek(1).kind == TokenKind::Struct ||
+                                                 (isWord(1, "enum") && peek(2).kind == TokenKind::Identifier));
+        if (isPublicType) advance();
         if (current().kind == TokenKind::Struct) {
             program.structs.push_back(parseStructDecl());
+            program.structs.back().isExported = isPublicType;
         } else if (isWord(0, "enum") && peek(1).kind == TokenKind::Identifier) {
             program.enums.push_back(parseEnumDecl(program.structs));
+            program.enums.back().isExported = isPublicType;
+            if (program.enums.back().hasData) program.structs.back().isExported = isPublicType;
         } else if (startsConstDecl(0)) {
             program.consts.push_back(parseConstDecl());
             skipNewlines();
@@ -159,6 +171,11 @@ std::optional<std::string> Parser::tryParseType() {
     if (current().kind == TokenKind::Identifier) {
         std::string t = current().text;
         advance();
+        if (current().kind == TokenKind::Dot && peek(1).kind == TokenKind::Identifier) {
+            advance();
+            t += "." + current().text;
+            advance();
+        }
         if (current().kind == TokenKind::Less) t += parseGenericArgsString();
         return t;
     }
@@ -190,7 +207,7 @@ bool Parser::looksLikeGenericArgsHead() const {
         if (offset > 64) return false;
         TokenKind k = peek(offset).kind;
         if (k == TokenKind::Identifier || k == TokenKind::Comma || k == TokenKind::LBracket ||
-            k == TokenKind::RBracket) {
+            k == TokenKind::RBracket || k == TokenKind::Dot) {
             // part of a type-argument name or separator
         } else if (k == TokenKind::Less) {
             depth++;
@@ -1080,6 +1097,24 @@ ast::Expression Parser::parsePostfix(ast::Expression expr) {
     return expr;
 }
 
+ast::Expression Parser::parseStructLiteral(const std::string& name) {
+    expect(TokenKind::LeftBrace);
+    skipNewlines();
+    std::vector<std::pair<std::string, ast::Expression>> fields;
+    while (current().kind != TokenKind::RightBrace) {
+        if (current().kind != TokenKind::Identifier) error("expected field name in struct literal");
+        std::string fieldName = current().text;
+        advance();
+        expect(TokenKind::Colon);
+        ast::Expression fieldValue = parseExpression();
+        fields.emplace_back(fieldName, std::move(fieldValue));
+        if (current().kind == TokenKind::Comma) advance();
+        skipNewlines();
+    }
+    expect(TokenKind::RightBrace);
+    return parsePostfix(ast::Expression{ast::StructLiteralExpr{name, std::move(fields)}});
+}
+
 ast::Expression Parser::parsePrimary() {
     switch (current().kind) {
         case TokenKind::Number: {
@@ -1135,6 +1170,13 @@ ast::Expression Parser::parsePrimary() {
                 std::string member = current().text;
                 advance();
 
+                bool generic = current().kind == TokenKind::Less && looksLikeGenericArgsHead();
+                if (generic || (current().kind == TokenKind::LeftBrace && !noStructLiteral_)) {
+                    std::string qualified = name + "." + member;
+                    if (generic) qualified += parseGenericArgsString();
+                    return parseStructLiteral(qualified);
+                }
+
                 if (current().kind == TokenKind::LeftParen) {
                     advance();
                     ast::MethodCallExpr call;
@@ -1156,23 +1198,7 @@ ast::Expression Parser::parsePrimary() {
                 return parsePostfix(ast::Expression{ast::IdentifierExpr{name}});
             }
 
-            if (current().kind == TokenKind::LeftBrace && !noStructLiteral_) {
-                advance();
-                skipNewlines();
-                std::vector<std::pair<std::string, ast::Expression>> fields;
-                while (current().kind != TokenKind::RightBrace) {
-                    if (current().kind != TokenKind::Identifier) error("expected field name in struct literal");
-                    std::string fieldName = current().text;
-                    advance();
-                    expect(TokenKind::Colon);
-                    ast::Expression fieldValue = parseExpression();
-                    fields.emplace_back(fieldName, std::move(fieldValue));
-                    if (current().kind == TokenKind::Comma) advance();
-                    skipNewlines();
-                }
-                expect(TokenKind::RightBrace);
-                return parsePostfix(ast::Expression{ast::StructLiteralExpr{name, std::move(fields)}});
-            }
+            if (current().kind == TokenKind::LeftBrace && !noStructLiteral_) return parseStructLiteral(name);
 
             return ast::Expression{ast::IdentifierExpr{name}};
         }

@@ -3,9 +3,8 @@
 #include "ast/ast.hpp"
 #include "backend/gcc/backend.hpp"
 #include "backend/llvm/codegen.hpp"
-#include "lexer/lexer.hpp"
+#include "cli/modules.hpp"
 #include "parser/monomorphize.hpp"
-#include "parser/parser.hpp"
 #include "parser/typechecker.hpp"
 #include "misc/diagnostic.hpp"
 
@@ -14,12 +13,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <map>
 #include <optional>
-#include <set>
-#include <sstream>
 #include <string>
 #include <vector>
 
@@ -30,25 +26,12 @@ extern char** environ;
 
 namespace fs = std::filesystem;
 
+using agn::cli::loadModules;
+using agn::cli::parseSource;
+using agn::cli::readFile;
+using agn::cli::SourceFile;
+
 namespace {
-
-std::string readFile(const std::string& path) {
-    std::ifstream in(path);
-    if (!in) {
-        std::cerr << "error: could not read file: " << path << "\n";
-        std::exit(1);
-    }
-    std::stringstream ss;
-    ss << in.rdbuf();
-    return ss.str();
-}
-
-agn::ast::Program parseSource(const std::string& source, const std::string& file) {
-    agn::lexer::Lexer lexer(source, file);
-    auto tokens = lexer.tokenize();
-    agn::parser::Parser parser(tokens, file, source);
-    return parser.parse();
-}
 
 fs::path findRuntimeLib(const fs::path& exeDir, const std::string& buildRelPath, const std::string& fileName) {
     fs::path installed = exeDir.parent_path() / "lib" / "agnostic" / fileName;
@@ -58,18 +41,16 @@ fs::path findRuntimeLib(const fs::path& exeDir, const std::string& buildRelPath,
     return installed;
 }
 
-fs::path findModuleFile(const std::string& name, const fs::path& sourceDir, const fs::path& exeDir) {
-    const fs::path searchDirs[] = {
-        sourceDir,
+fs::path findStdlib(const fs::path& exeDir) {
+    const fs::path candidates[] = {
         exeDir / "stdlib",
         exeDir.parent_path() / "share" / "agnostic" / "stdlib",
         AGNOSTIC_SOURCE_STDLIB_DIR,
     };
-    for (auto& dir : searchDirs) {
-        fs::path candidate = dir / (name + ".agn");
+    for (auto& candidate : candidates) {
         if (fs::exists(candidate)) return candidate;
     }
-    return {};
+    return candidates[2];
 }
 
 fs::path executableDir(const char* argv0) {
@@ -79,72 +60,11 @@ fs::path executableDir(const char* argv0) {
     return self.parent_path();
 }
 
-struct SourceFile {
-    std::string path;
-    std::string text;
-};
-
-struct ModuleLoader {
-    fs::path sourceDir;
-    fs::path exeDir;
-    std::set<std::string> loaded;
-    std::map<std::string, SourceFile> sources;
-    std::vector<std::string> chain;
-    std::vector<agn::ast::StructDecl> structs;
-    std::vector<agn::ast::EnumDecl> enums;
-};
-
-void reportImportCycle(const std::vector<std::string>& chain, const std::string& repeated) {
-    std::cerr << "error: import cycle: ";
-    for (auto it = std::find(chain.begin(), chain.end(), repeated); it != chain.end(); ++it) {
-        std::cerr << *it << " -> ";
-    }
-    std::cerr << repeated << "\n";
-}
-
-void loadModules(agn::ast::Program& program, ModuleLoader& loader) {
-    auto imports = program.imports;
-    for (auto& imp : imports) {
-        if (std::find(loader.chain.begin(), loader.chain.end(), imp.path) != loader.chain.end()) {
-            reportImportCycle(loader.chain, imp.path);
-            std::exit(1);
-        }
-        if (loader.loaded.count(imp.path)) continue;
-        loader.loaded.insert(imp.path);
-
-        fs::path file = findModuleFile(imp.path, loader.sourceDir, loader.exeDir);
-        if (file.empty()) {
-            std::cerr << "error: could not find module '" << imp.path << "'\n";
-            std::exit(1);
-        }
-
-        auto modSource = readFile(file.string());
-        auto modProgram = parseSource(modSource, file.string());
-        loader.sources[imp.path] = SourceFile{file.string(), modSource};
-        loader.chain.push_back(imp.path);
-        loadModules(modProgram, loader);
-        loader.chain.pop_back();
-        for (auto& s : modProgram.structs) {
-            if (s.module.empty()) s.module = imp.path;
-            loader.structs.push_back(std::move(s));
-        }
-        for (auto& e : modProgram.enums) loader.enums.push_back(std::move(e));
-
-        for (auto& [name, sub] : modProgram.modules) program.modules[name] = std::move(sub);
-
-        agn::ast::Module mod;
-        mod.name = imp.path;
-        mod.functions = std::move(modProgram.functions);
-        mod.consts = std::move(modProgram.consts);
-        program.modules[imp.path] = std::move(mod);
-    }
-}
-
 void reportErrors(const std::string& summary, const std::vector<agn::parser::TypeError>& errors,
                   const SourceFile& main, const std::map<std::string, SourceFile>& modules) {
     std::cerr << summary << " with " << errors.size() << " error(s):\n";
     for (auto& e : errors) {
-        auto module = modules.find(e.module);
+        auto module = modules.find(e.file);
         const SourceFile& file = module == modules.end() ? main : module->second;
         std::string message = e.location.empty() ? e.message : e.message + " (in " + e.location + ")";
         agn::misc::CompileError err(agn::misc::ErrorKind::Type, message, file.path, e.line, e.column);
@@ -253,18 +173,15 @@ int main(int argc, char** argv) {
     try {
         program = parseSource(source, sourceFile);
 
-        fs::path resultFile = findModuleFile("result", sourceDir, exeDir);
-        if (resultFile.empty()) {
-            std::cerr << "error: could not find builtin stdlib module 'result' (result.agn)\n";
+        auto loaded = loadModules(program, sourceDir, findStdlib(exeDir));
+        moduleSources = std::move(loaded.sources);
+        auto unresolved = agn::parser::resolveModules(program, loaded.modules);
+        if (!unresolved.empty()) {
+            reportErrors("name resolution failed", unresolved, {sourceFile, source}, moduleSources);
             return 1;
         }
-        auto resultProgram = parseSource(readFile(resultFile.string()), resultFile.string());
-        ModuleLoader loader{sourceDir, exeDir, {}, {}, {}, std::move(resultProgram.structs), {}};
-        loadModules(program, loader);
-        moduleSources = std::move(loader.sources);
-        for (auto& s : program.structs) loader.structs.push_back(std::move(s));
-        program.structs = std::move(loader.structs);
-        for (auto& e : loader.enums) program.enums.push_back(std::move(e));
+        program.structs.insert(program.structs.begin(), std::make_move_iterator(loaded.prelude.begin()),
+                               std::make_move_iterator(loaded.prelude.end()));
     } catch (const agn::misc::CompileError& err) {
         err.display();
         return 1;

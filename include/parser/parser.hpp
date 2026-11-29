@@ -78,6 +78,7 @@ private:
     std::string parseGenericArgsString();
     void consumeClosingAngle();
     bool looksLikeGenericArgsHead() const;
+    ast::Expression parseStructLiteral(const std::string& name);
 
     std::vector<lexer::Token> tokens_;
     size_t position_ = 0;

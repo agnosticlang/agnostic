@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package geo
+
+import "base"
+import "string"
+
+const SCALE = 2
+pub const ORIGIN = base.UNIT + 1
+const SIZE = 3
+
+pub struct Point {
+    x int
+    y int
+}
+
+struct Hidden {
+    secret int
+}
+
+pub struct Config {
+    points Vec<Point>
+    cells [SIZE]Hidden
+}
+
+pub enum Shape {
+    Dot(Point),
+    Many(Vec<Point>),
+    Named(string, base.Config),
+    Empty,
+}
+
+pub enum Color { Red, Green }
+
+pub func Make(x int, y int) Point {
+    return Point{x: scale(x), y: scale(y)}
+}
+
+pub func (p Point) Sum() int {
+    return p.x + p.y + p.bias()
+}
+
+func (p Point) bias() int {
+    var h Hidden
+    h.secret = string.len("ab")
+    return h.secret
+}

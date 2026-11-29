@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package lib
+
+const secret = 1
+pub const Open = 2
+
+struct Hidden {
+    x int
+}
+
+pub struct Visible {
+    x int
+}
+
+enum Mode { A, B }
+
+pub func Get() Visible {
+    return Visible{x: 1}
+}
+
+func helper() int {
+    return 1
+}
+
+pub func (v Visible) Public() int {
+    return v.x
+}
+
+func (v Visible) private() int {
+    return v.x
+}

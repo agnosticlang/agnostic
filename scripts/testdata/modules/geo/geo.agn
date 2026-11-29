@@ -3,12 +3,12 @@
 
 package geo
 
-struct Point {
+pub struct Point {
     x int
     y int
 }
 
-struct Box<T> {
+pub struct Box<T> {
     value T
 }
 

@@ -29,6 +29,7 @@ struct SourcePos {
     std::string location;
     size_t line = 0;
     size_t column = 0;
+    std::string file;
 };
 
 struct Constant {
@@ -65,7 +66,7 @@ struct MonoState {
 };
 
 void addError(MonoState& st, std::string message) {
-    st.errors.push_back(TypeError{std::move(message), st.pos.location, st.pos.line, st.pos.column});
+    st.errors.push_back(TypeError{std::move(message), st.pos.location, st.pos.line, st.pos.column, st.pos.file});
 }
 
 const Constant* findConstant(const MonoState& st, const std::string& name) {
@@ -416,7 +417,7 @@ std::string instantiateStruct(const std::string& name, const std::vector<std::st
         st.scopes, {tmpl.module.empty() ? st.globals : st.moduleConsts[tmpl.module]});
     std::vector<ast::Parameter> concreteFields;
     for (auto& f : tmpl.fields) {
-        st.pos = SourcePos{tmpl.name, f.line, f.column};
+        st.pos = SourcePos{tmpl.name, f.line, f.column, tmpl.file};
         concreteFields.push_back(
             ast::Parameter{f.name, rewriteTypeString(f.type, st, &subst), false, f.line, f.column});
     }
@@ -428,6 +429,8 @@ std::string instantiateStruct(const std::string& name, const std::vector<std::st
     st.origins[mangled] = GenericOrigin{name, args};
     st.newStructs.push_back(
         ast::StructDecl{mangled, {}, std::move(concreteFields), tmpl.line, tmpl.column, tmpl.module});
+    st.newStructs.back().isExported = tmpl.isExported;
+    st.newStructs.back().file = tmpl.file;
     return mangled;
 }
 
@@ -477,7 +480,7 @@ std::string rewriteOne(const std::string& s, size_t& pos, MonoState& st, const S
     }
 
     size_t start = pos;
-    while (pos < s.size() && isIdentChar(s[pos])) pos++;
+    while (pos < s.size() && (isIdentChar(s[pos]) || s[pos] == '.')) pos++;
     std::string name = s.substr(start, pos - start);
 
     if ((name == "Box" || name == "Vec") && !st.templates.count(name) && pos < s.size() && s[pos] == '<') {
@@ -718,7 +721,7 @@ std::string instantiateFunction(const ast::Function& tmpl, const std::vector<Gen
     }
 
     Subst typeSubst;
-    ConstScope values = st.globals;
+    ConstScope values = tmpl.module.empty() ? st.globals : st.moduleConsts[tmpl.module];
     for (size_t i = 0; i < comptimeParams.size(); i++) {
         if (args[i].isType) typeSubst[comptimeParams[i]->name] = args[i].typeName;
         else values[comptimeParams[i]->name] = Constant{args[i].value, ""};
@@ -727,12 +730,14 @@ std::string instantiateFunction(const ast::Function& tmpl, const std::vector<Gen
 
     st.inProgressFns.insert(registryKey);
     SourcePos savedPos = st.pos;
-    st.pos = SourcePos{name, tmpl.line, tmpl.column};
+    st.pos = SourcePos{name, tmpl.line, tmpl.column, tmpl.file};
 
     ast::Function concrete;
     concrete.name = mangled;
     concrete.receiver = tmpl.receiver;
     concrete.isExported = tmpl.isExported;
+    concrete.module = tmpl.module;
+    concrete.file = tmpl.file;
     concrete.isUnsafe = tmpl.isUnsafe;
     concrete.line = tmpl.line;
     concrete.column = tmpl.column;
@@ -758,7 +763,7 @@ std::string instantiateFunction(const ast::Function& tmpl, const std::vector<Gen
 }
 
 void rewriteFunction(ast::Function& f, MonoState& st, const ConstScope& visible) {
-    st.pos = SourcePos{f.name, f.line, f.column};
+    st.pos = SourcePos{f.name, f.line, f.column, f.file};
     GenSubst subst{};
     if (f.receiver) f.receiver->type = rewriteTypeString(f.receiver->type, st, subst.types);
     for (auto& p : f.params) p.type = rewriteTypeString(p.type, st, subst.types);
@@ -772,7 +777,7 @@ void rewriteFunction(ast::Function& f, MonoState& st, const ConstScope& visible)
 void declareConstants(std::vector<ast::ConstDecl>& decls, ConstScope& scope, MonoState& st, const std::string& where) {
     for (auto& decl : decls) {
         st.scopes = {scope};
-        st.pos = SourcePos{where, decl.line, decl.column};
+        st.pos = SourcePos{where, decl.line, decl.column, decl.file};
         if (scope.count(decl.name)) addError(st, "constant '" + decl.name + "' declared more than once");
         auto constant = evaluateConstant(decl, st);
         scope[decl.name] = constant;
@@ -798,10 +803,10 @@ std::vector<TypeError> Monomorphizer::run() {
     MonoState& st = impl_->state;
     ast::Program& program = *st.program;
 
-    for (auto& [modName, mod] : program.modules) {
-        declareConstants(mod.consts, st.moduleConsts[modName], st, modName);
+    for (auto& mod : program.modules) {
+        declareConstants(mod.consts, st.moduleConsts[mod.name], st, mod.name);
         for (auto& decl : mod.consts) {
-            if (decl.isExported) st.moduleExports[modName][decl.name] = st.moduleConsts[modName][decl.name];
+            if (decl.isExported) st.moduleExports[mod.name][decl.name] = st.moduleConsts[mod.name][decl.name];
         }
     }
     declareConstants(program.consts, st.globals, st, "global");
@@ -820,7 +825,7 @@ std::vector<TypeError> Monomorphizer::run() {
     for (auto& s : program.structs) {
         st.scopes = {s.module.empty() ? st.globals : st.moduleConsts[s.module]};
         for (auto& f : s.fields) {
-            st.pos = SourcePos{s.name, f.line, f.column};
+            st.pos = SourcePos{s.name, f.line, f.column, s.file};
             f.type = rewriteTypeString(f.type, st, nullptr);
         }
     }
@@ -833,7 +838,7 @@ std::vector<TypeError> Monomorphizer::run() {
             if (p.isComptime) { isGeneric = true; break; }
         }
         if (isGeneric && f.receiver) {
-            st.pos = SourcePos{f.name, f.line, f.column};
+            st.pos = SourcePos{f.name, f.line, f.column, f.file};
             f.receiver->type = rewriteTypeString(f.receiver->type, st, nullptr);
             std::string key = f.receiver->type + "." + f.name;
             st.methodTemplates[key] = std::move(f);
@@ -846,9 +851,8 @@ std::vector<TypeError> Monomorphizer::run() {
     }
     program.functions = std::move(concreteFns);
 
-    for (auto& f : program.functions) rewriteFunction(f, st, st.globals);
-    for (auto& [modName, mod] : program.modules) {
-        for (auto& f : mod.functions) rewriteFunction(f, st, st.moduleConsts[modName]);
+    for (auto& f : program.functions) {
+        rewriteFunction(f, st, f.module.empty() ? st.globals : st.moduleConsts[f.module]);
     }
 
     for (auto& s : takeStructs()) program.structs.push_back(std::move(s));

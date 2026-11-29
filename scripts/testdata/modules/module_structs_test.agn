@@ -5,11 +5,11 @@ package main
 import "stdio"
 import "geo"
 struct Line {
-    a Point
+    a geo.Point
 }
 func main() {
     var l Line = Line{a: geo.Make(2, 3)}
-    var p Point = l.a
-    var b Box<int> = Box<int>{value: p.Sum()}
+    var p geo.Point = l.a
+    var b geo.Box<int> = geo.Box<int>{value: p.Sum()}
     stdio.Println(b.value)
 }

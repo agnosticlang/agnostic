@@ -68,7 +68,6 @@ struct GccBackend::Impl {
     gcc_jit_rvalue* curEnv = nullptr;
     Type curReturnType{TypeKind::Void};
     bool curIsMain = false;
-    std::string currentModulePrefix;
     std::vector<std::pair<gcc_jit_block*, gcc_jit_block*>> loopStack; // {continueTarget, breakTarget}
     std::unordered_map<std::string, LocalVar> locals;
     using Owned = std::vector<std::pair<gcc_jit_rvalue*, Type>>;
@@ -631,8 +630,12 @@ struct GccBackend::Impl {
     }
 
     static std::string mangleName(const std::string& key) {
-        std::string out = "agn_" + key;
-        for (auto& c : out) if (c == '.') c = '_';
+        std::string out = "agn_";
+        for (char c : key) {
+            if (c == '_') out += "_1";
+            else if (c == '.') out += "_0";
+            else out += c;
+        }
         return out;
     }
 
@@ -688,9 +691,12 @@ struct GccBackend::Impl {
 
     gcc_jit_type* fnReturnType(const FunctionSignature& sig) { return gccType(sig.returnType); }
 
+    static bool isStub(const ast::Function& f) { return f.module == "stdio" || f.module == "os"; }
+
     void declareFunctions(ast::Program& program) {
         for (auto& f : program.functions) {
-            std::string key = ast::functionKey(f, "");
+            if (isStub(f)) continue;
+            std::string key = ast::functionKey(f);
             auto& sig = checker.functions().at(key);
             if (f.name == "main" && !f.receiver) {
                 auto* fn = gcc_jit_context_new_function(ctxt, loc, GCC_JIT_FUNCTION_EXPORTED, i32Ty, "main", 0,
@@ -705,37 +711,18 @@ struct GccBackend::Impl {
                                                       mangleName(key).c_str(), int(params.size()), params.data(), 0);
             functionTable[key] = fn;
         }
-
-        for (auto& [modName, module] : program.modules) {
-            if (modName == "stdio" || modName == "os") continue;
-            for (auto& f : module.functions) {
-                if (!f.isExported) continue;
-                std::string key = ast::functionKey(f, modName);
-                auto& sig = checker.functions().at(key);
-                std::vector<gcc_jit_param*> params;
-                params.push_back(gcc_jit_context_new_param(ctxt, loc, ptrTy, "env"));
-                for (size_t i = 0; i < sig.params.size(); i++) addParam(params, sig, i);
-                auto* fn = gcc_jit_context_new_function(ctxt, loc, GCC_JIT_FUNCTION_INTERNAL, fnReturnType(sig),
-                                                          mangleName(key).c_str(), int(params.size()), params.data(), 0);
-                functionTable[key] = fn;
-            }
-        }
     }
 
     void defineAllFunctionBodies(ast::Program& program) {
-        for (auto& f : program.functions) defineFunction(f, "");
-        for (auto& [modName, module] : program.modules) {
-            if (modName == "stdio" || modName == "os") continue;
-            for (auto& f : module.functions) {
-                if (f.isExported) defineFunction(f, modName);
-            }
+        for (auto& f : program.functions) {
+            if (!isStub(f)) defineFunction(f);
         }
     }
 
-    void defineFunction(ast::Function& f, const std::string& modulePrefix) {
-        std::string key = ast::functionKey(f, modulePrefix);
+    void defineFunction(ast::Function& f) {
+        std::string key = ast::functionKey(f);
         gcc_jit_function* fn = functionTable.at(key);
-        bool isMain = (f.name == "main" && !f.receiver && modulePrefix.empty());
+        bool isMain = (f.name == "main" && !f.receiver);
         auto& sig = checker.functions().at(key);
 
         auto* savedFn = curFn;
@@ -744,7 +731,6 @@ struct GccBackend::Impl {
         auto* savedEnv = curEnv;
         Type savedRet = curReturnType;
         bool savedIsMain = curIsMain;
-        std::string savedModulePrefix = currentModulePrefix;
         auto savedDrops = std::move(dropScopes);
         auto savedTemps = std::move(temps);
         auto savedLoopDrops = std::move(loopDropDepths);
@@ -758,7 +744,6 @@ struct GccBackend::Impl {
         curFn = fn;
         curReturnType = sig.returnType;
         curIsMain = isMain;
-        currentModulePrefix = modulePrefix;
 
         gcc_jit_block* bodyBlock = beginBody(fn);
 
@@ -811,7 +796,6 @@ struct GccBackend::Impl {
         curEnv = savedEnv;
         curReturnType = savedRet;
         curIsMain = savedIsMain;
-        currentModulePrefix = savedModulePrefix;
         dropScopes = std::move(savedDrops);
         temps = std::move(savedTemps);
         loopDropDepths = std::move(savedLoopDrops);
@@ -1636,22 +1620,9 @@ struct GccBackend::Impl {
     }
 
     TypedValue genCall(const std::string& name, std::vector<ast::Expression>& argExprs) {
-        if (currentModulePrefix == "string" &&
-            (name == "len" || name == "compare" || name == "concat" || name == "indexOf" ||
-             name == "contains" || name == "startsWith" || name == "endsWith" || name == "charAt" ||
-             name == "substr" || name == "toUpper" || name == "toLower")) {
-            return genStringCall(name, argExprs);
-        }
-
-        std::string resolvedName = name;
-        if (!currentModulePrefix.empty() && locals.find(name) == locals.end()) {
-            std::string qualified = currentModulePrefix + "." + name;
-            if (checker.functions().count(qualified)) resolvedName = qualified;
-        }
-
-        auto fit = checker.functions().find(resolvedName);
+        auto fit = checker.functions().find(name);
         if (fit != checker.functions().end()) {
-            gcc_jit_function* fn = functionTable.at(resolvedName);
+            gcc_jit_function* fn = functionTable.at(name);
             std::vector<gcc_jit_rvalue*> args;
             args.push_back(gcc_jit_context_null(ctxt, ptrTy));
             for (size_t i = 0; i < argExprs.size(); i++) {

@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package ui
+
+pub struct Point {
+    label string
+}
+
+pub struct Config {
+    title Point
+}
+
+pub func Make(label own string) Config {
+    return Config{title: Point{label: label}}
+}
