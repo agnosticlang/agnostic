@@ -22,10 +22,11 @@ cmake -S . -B build
 cmake --build build -j$(nproc)
 ```
 
-Requires LLVM (found via `find_package(LLVM CONFIG REQUIRED)`). The
-`windows` target also needs clang, llvm-lib, and llvm-dlltool at build
-time and lld-link when linking. The resulting `agnostic` binary supports
-`--backend=llvm|gcc` and `--target-os=`.
+Requires LLVM (found via `find_package(LLVM CONFIG REQUIRED)`) and
+libgit2 (found via `pkg-config`). Building modules that contain C++ needs
+`clang++`. The `windows` target also needs clang, llvm-lib, and
+llvm-dlltool at build time and lld-link when linking. The resulting
+`agnostic` binary supports `--backend=llvm|gcc` and `--target-os=`.
 
 ### Examples
 

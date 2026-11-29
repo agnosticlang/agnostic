@@ -63,6 +63,11 @@ export default defineConfig({
           slug: 'modules',
         },
         {
+          label: 'Packages',
+          translations: { ru: 'Пакеты' },
+          slug: 'packages',
+        },
+        {
           label: 'Standard Library',
           translations: { ru: 'Стандартная библиотека' },
           slug: 'standard-library',

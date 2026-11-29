@@ -3,7 +3,7 @@ title: Getting Started
 description: Build the Agnostic compiler and compile your first program.
 ---
 
-The compiler is a CMake project written in C++20. Building it requires LLVM with `LLVMConfig.cmake` on the CMake search path (development has used LLVM 18 through 22) and a C++20 compiler such as GCC 12+ or Clang 15+.
+The compiler is a CMake project written in C++20. Building it requires LLVM with `LLVMConfig.cmake` on the CMake search path (development has used LLVM 18 through 22), libgit2 with `pkg-config`, and a C++20 compiler such as GCC 12+ or Clang 15+.
 
 ## Build the compiler
 
@@ -40,5 +40,15 @@ Save this as `hello.agn`.
 ```
 
 `--backend=llvm` (the default) produces a static, libc-free Linux executable. Internally the compiler emits an object file and links it with `cc -nostdlib -static -no-pie -e _start`, so a C compiler needs to be on `PATH` at compile time even though the resulting binary does not depend on libc at runtime.
+
+## Create a project
+
+```sh
+mkdir hello && cd hello
+agnostic init
+agnostic run
+```
+
+See [Packages](/en/packages/) for dependencies.
 
 Continue with [Syntax](/en/syntax/) for the language itself, or [Toolchain](/en/toolchain/) for the full list of compiler flags.

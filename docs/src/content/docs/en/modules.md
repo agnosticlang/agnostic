@@ -5,7 +5,7 @@ description: Folders, imports, visibility, and module resolution.
 
 ## Modules are folders
 
-A module is a folder. All `.agn` files directly in it form the module, and each of them declares `package` with the name of the folder. Subfolders are separate modules.
+A module is a folder. All `.agn` files directly in it form the module, and each of them declares `package` with the name of the folder. The folder can also hold [C++ files](/en/packages/#c-in-modules). Subfolders are separate modules.
 
 ```
 app/
@@ -24,7 +24,7 @@ import "stdio"
 import "geo/solid"
 ```
 
-`import "path"` looks for the folder `path` in the directory of the source file being compiled, and in the standard library. Every module is looked up from that directory, whichever file imports it. The lookup does not depend on the current working directory. A path consists of names separated by `/`. If both the project and the standard library have the folder, compilation stops with an error.
+`import "path"` looks for the folder `path` in the directory of the source file being compiled, and in the standard library. In a [project](/en/packages/), the directory is the root of the package that contains the import, and a path can also start with the name of a dependency. Every module is looked up from that directory, whichever file imports it. The lookup does not depend on the current working directory. A path consists of names separated by `/`. If both the project and the standard library have the folder, compilation stops with an error.
 
 The standard library is taken from the first of these that exists: `stdlib/` next to the compiler binary, `../share/agnostic/stdlib/` relative to it (the layout of installed packages), and `stdlib/` of the source tree the compiler was built from.
 
@@ -90,4 +90,4 @@ Modules must not import each other in a cycle. The compiler stops with `error: i
 
 ## package main
 
-`package main` is the program being compiled. It is a single file, and `pub` is not needed in it.
+`package main` is the program being compiled, and `pub` is not needed in it. It is a single file, or all `.agn` files of the root folder of a [project](/en/packages/).
