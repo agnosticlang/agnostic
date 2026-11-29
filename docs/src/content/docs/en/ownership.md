@@ -47,6 +47,22 @@ f(mut v, v.count)          // allowed: count is copied before the call
 
 `swap` is exempt, so `swap(mut a[i], mut a[j])` is allowed.
 
+## Freeing memory
+
+A value is freed when its owner ends:
+
+- a variable at the end of its block, in reverse order of declaration, including when the block is left by `return`, `break`, or `continue`;
+- an `own` parameter or receiver at the end of the function;
+- the old value of a variable, field, or element when a new one is assigned, after the new one is computed;
+- a temporary, such as an intermediate string or a discarded result, at the end of its statement;
+- the copies held by an owning closure together with the closure.
+
+A moved variable is left empty, so a value moved on only one branch is freed exactly once. String literals are static and are not freed. There are no user-defined destructors.
+
+Writing through a raw pointer, `*p = value`, also frees the old value at `p`, so `p` must point to a valid value or to zeroed memory.
+
+Within one expression, a value cannot be read in one operand and moved or modified in another: `name ++ take(own name)` and `show(name, take(own name))` are errors.
+
 ## unsafe
 
 These operations are allowed only inside an `unsafe` block or an `unsafe func`:

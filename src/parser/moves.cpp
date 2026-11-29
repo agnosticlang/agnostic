@@ -50,6 +50,12 @@ void TypeChecker::captureByValue(ast::FunctionLiteralExpr& lit) {
 }
 
 void TypeChecker::consume(ast::Expression& expr, const Type& type) {
+    if (auto* temp = std::get_if<ast::TempExpr>(&expr.node)) {
+        ast::Expression owned = std::move(*temp->operand);
+        expr = std::move(owned);
+        if (auto* literal = std::get_if<ast::FunctionLiteralExpr>(&expr.node)) captureByValue(*literal);
+        return;
+    }
     if (auto* literal = std::get_if<ast::FunctionLiteralExpr>(&expr.node)) {
         captureByValue(*literal);
         return;
@@ -70,6 +76,8 @@ void TypeChecker::consume(ast::Expression& expr, const Type& type) {
             return;
         }
         flow_.moved.insert(var->id);
+        auto moved = std::make_unique<ast::Expression>(std::move(expr));
+        expr = ast::Expression{ast::MoveExpr{std::move(moved)}};
         return;
     }
     bool isElement = std::get_if<ast::ArrayAccessExpr>(&expr.node) != nullptr;

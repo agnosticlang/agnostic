@@ -10,9 +10,20 @@
 #include "platform/linux/platform.hpp"
 #endif
 
+extern "C" uint64_t agn_rt_strlen(const char* s);
+extern "C" void agn_rt_memcpy(char* dest, const char* src, uint64_t len);
+extern "C" void* agn_rt_alloc(uint64_t size);
+
 extern "C" int64_t agn_rt_argc() { return agn::platform::argCount(); }
 
-extern "C" const char* agn_rt_argv(int64_t index) { return agn::platform::argAt(index); }
+extern "C" char* agn_rt_argv(int64_t index) {
+    const char* arg = agn::platform::argAt(index);
+    if (arg == nullptr) arg = "";
+    uint64_t len = agn_rt_strlen(arg);
+    auto* copy = static_cast<char*>(agn_rt_alloc(len + 1));
+    agn_rt_memcpy(copy, arg, len + 1);
+    return copy;
+}
 
 extern "C" int64_t agn_rt_open_read(const char* path) { return agn::platform::openRead(path); }
 

@@ -27,7 +27,8 @@ struct FreeLinks {
 
 constexpr uint64_t kInUse = 1;
 constexpr uint64_t kPrevInUse = 2;
-constexpr uint64_t kFlagMask = kInUse | kPrevInUse;
+constexpr uint64_t kStatic = 4;
+constexpr uint64_t kFlagMask = kInUse | kPrevInUse | kStatic;
 constexpr uint64_t kAlign = 16;
 constexpr uint64_t kMinBlockSize = sizeof(Header) + sizeof(FreeLinks);
 constexpr uint64_t kChunkSize = 1ULL << 16;
@@ -131,6 +132,7 @@ void* alloc(uint64_t size) {
 void free(void* ptr) {
     if (ptr == nullptr) return;
     Header* b = static_cast<Header*>(ptr) - 1;
+    if ((b->sizeAndFlags & kStatic) != 0) return;
     uint64_t size = blockSize(b);
 
     Header* next = nextBlock(b);

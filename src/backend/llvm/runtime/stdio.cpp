@@ -39,6 +39,10 @@ extern "C" int64_t agn_rt_strcmp(const char* a, const char* b) {
     return ca < cb ? -1 : 1;
 }
 
+extern "C" void agn_rt_memzero(unsigned char* dest, uint64_t len) {
+    for (uint64_t i = 0; i < len; i++) dest[i] = 0;
+}
+
 extern "C" void agn_rt_memcpy(char* dest, const char* src, uint64_t len) {
     for (uint64_t i = 0; i < len; i++) dest[i] = src[i];
 }

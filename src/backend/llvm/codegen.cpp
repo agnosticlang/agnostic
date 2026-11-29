@@ -69,7 +69,7 @@ struct Codegen::Impl {
 
     std::unordered_map<std::string, llvm::StructType*> structTypes;
     std::unordered_map<std::string, llvm::Function*> functionTable;
-    std::unordered_map<std::string, llvm::GlobalVariable*> stringLiterals;
+    std::unordered_map<std::string, llvm::Constant*> stringLiterals;
     int closureCounter = 0;
 
     llvm::Function* curFn = nullptr;
@@ -79,7 +79,11 @@ struct Codegen::Impl {
     std::string currentModulePrefix;
     std::vector<std::pair<llvm::BasicBlock*, llvm::BasicBlock*>> loopStack; // {continueTarget, breakTarget}
     std::unordered_map<std::string, LocalVar> locals;
-    std::unordered_set<std::string> capturedInCurrentFn;
+    using Owned = std::vector<std::pair<llvm::Value*, Type>>;
+    std::vector<Owned> dropScopes;
+    Owned temps;
+    std::vector<size_t> loopDropDepths;
+    std::unordered_map<std::string, llvm::Function*> dropFunctions;
 
     Impl(agn::parser::TypeChecker& c, const std::string& name, const std::string& os)
         : checker(c), targetOs(os), builder(ctx) {
@@ -197,11 +201,18 @@ struct Codegen::Impl {
         auto it = stringLiterals.find(s);
         if (it != stringLiterals.end()) return it->second;
         auto* data = llvm::ConstantDataArray::getString(ctx, s, true);
-        auto* gv = new llvm::GlobalVariable(*mod, data->getType(), true, llvm::GlobalValue::PrivateLinkage,
-                                             data, "str");
-        gv->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
-        stringLiterals[s] = gv;
-        return gv;
+        auto* header = llvm::ConstantInt::get(i64Ty, 0);
+        auto* flags = llvm::ConstantInt::get(i64Ty, 4);
+        auto* block = llvm::ConstantStruct::getAnon({header, flags, data});
+        auto* gv = new llvm::GlobalVariable(*mod, block->getType(), true, llvm::GlobalValue::PrivateLinkage,
+                                             block, "str");
+        gv->setAlignment(llvm::Align(16));
+        auto* zero = llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx), 0);
+        auto* second = llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx), 2);
+        auto* bytes = llvm::ConstantExpr::getInBoundsGetElementPtr(block->getType(), gv,
+                                                                   llvm::ArrayRef<llvm::Constant*>{zero, second});
+        stringLiterals[s] = bytes;
+        return bytes;
     }
 
     static std::string mangleName(const std::string& key) {
@@ -291,10 +302,163 @@ struct Codegen::Impl {
         return builder.CreateCall(getRtFn("agn_rt_alloc", fnTy), {size});
     }
 
+    bool needsDrop(const Type& type) {
+        if (type.kind == TypeKind::String || type.kind == TypeKind::Function) return true;
+        if (type.kind == TypeKind::Array) return needsDrop(*type.elementType);
+        if (type.kind != TypeKind::Struct) return false;
+        auto found = checker.structs().find(type.structName);
+        if (found == checker.structs().end()) return false;
+        for (auto& field : found->second) {
+            if (needsDrop(field.second)) return true;
+        }
+        return false;
+    }
+
+    void callRuntime(const std::string& name, std::vector<llvm::Type*> paramTys, std::vector<llvm::Value*> args) {
+        auto* fnTy = llvm::FunctionType::get(llvm::Type::getVoidTy(ctx), paramTys, false);
+        builder.CreateCall(getRtFn(name, fnTy), args);
+    }
+
+    llvm::Function* newDropFunction() {
+        auto* fnTy = llvm::FunctionType::get(llvm::Type::getVoidTy(ctx), {ptrTy}, false);
+        return llvm::Function::Create(fnTy, llvm::Function::InternalLinkage, "agn_drop", mod.get());
+    }
+
+    llvm::Function* dropFunction(const Type& type) {
+        std::string key = type.toString();
+        auto found = dropFunctions.find(key);
+        if (found != dropFunctions.end()) return found->second;
+        auto* fn = newDropFunction();
+        dropFunctions[key] = fn;
+
+        llvm::IRBuilderBase::InsertPointGuard guard(builder);
+        auto* savedFn = curFn;
+        curFn = fn;
+        builder.SetInsertPoint(llvm::BasicBlock::Create(ctx, "entry", fn));
+        llvm::Value* value = fn->getArg(0);
+        if (type.kind == TypeKind::String) {
+            callRuntime("agn_rt_free", {ptrTy}, {builder.CreateLoad(ptrTy, value)});
+        } else if (type.kind == TypeKind::Function) {
+            callRuntime("agn_rt_drop_closure", {ptrTy}, {builder.CreateLoad(ptrTy, value)});
+        } else if (type.kind == TypeKind::Struct) {
+            auto& fields = checker.structs().at(type.structName);
+            for (size_t i = 0; i < fields.size(); i++) {
+                if (!needsDrop(fields[i].second)) continue;
+                auto* field = builder.CreateStructGEP(structTypes.at(type.structName), value, unsigned(i));
+                emitDrop(field, fields[i].second);
+            }
+        } else {
+            auto* counter = entryAlloca(i64Ty, "i");
+            builder.CreateStore(llvm::ConstantInt::get(i64Ty, 0), counter);
+            auto* condBB = llvm::BasicBlock::Create(ctx, "cond", fn);
+            auto* bodyBB = llvm::BasicBlock::Create(ctx, "body", fn);
+            auto* endBB = llvm::BasicBlock::Create(ctx, "end", fn);
+            builder.CreateBr(condBB);
+            builder.SetInsertPoint(condBB);
+            auto* index = builder.CreateLoad(i64Ty, counter);
+            builder.CreateCondBr(builder.CreateICmpSLT(index, llvm::ConstantInt::get(i64Ty, type.arraySize)), bodyBB,
+                                 endBB);
+            builder.SetInsertPoint(bodyBB);
+            auto* element = builder.CreateGEP(llvmType(*type.elementType), value, {index});
+            emitDrop(element, *type.elementType);
+            builder.CreateStore(builder.CreateAdd(index, llvm::ConstantInt::get(i64Ty, 1)), counter);
+            builder.CreateBr(condBB);
+            builder.SetInsertPoint(endBB);
+        }
+        builder.CreateRetVoid();
+        curFn = savedFn;
+        return fn;
+    }
+
+    llvm::Function* closureDropFunction(const std::vector<Type>& captured) {
+        auto* fn = newDropFunction();
+        llvm::IRBuilderBase::InsertPointGuard guard(builder);
+        auto* savedFn = curFn;
+        curFn = fn;
+        builder.SetInsertPoint(llvm::BasicBlock::Create(ctx, "entry", fn));
+        for (size_t i = 0; i < captured.size(); i++) {
+            auto* slot = builder.CreateGEP(ptrTy, fn->getArg(0), {llvm::ConstantInt::get(i64Ty, i + 2)});
+            auto* box = builder.CreateLoad(ptrTy, slot);
+            emitDrop(box, captured[i]);
+            callRuntime("agn_rt_free", {ptrTy}, {box});
+        }
+        builder.CreateRetVoid();
+        curFn = savedFn;
+        return fn;
+    }
+
+    void emitDrop(llvm::Value* address, const Type& type) {
+        if (!needsDrop(type)) return;
+        auto* fn = dropFunction(type);
+        builder.CreateCall(fn, {address});
+    }
+
+    void zeroMemory(llvm::Value* address, const Type& type) {
+        callRuntime("agn_rt_memzero", {ptrTy, i64Ty}, {address, llvm::ConstantInt::get(i64Ty, typeSize(type))});
+    }
+
+    void ownSlot(llvm::Value* address, const Type& type) {
+        if (needsDrop(type)) dropScopes.back().emplace_back(address, type);
+    }
+
+    void dropScopesFrom(size_t depth) {
+        for (size_t i = dropScopes.size(); i-- > depth;) {
+            for (auto entry = dropScopes[i].rbegin(); entry != dropScopes[i].rend(); ++entry) {
+                emitDrop(entry->first, entry->second);
+            }
+        }
+    }
+
+    void flushTemps() {
+        if (!currentBlockTerminated()) {
+            for (auto temp = temps.rbegin(); temp != temps.rend(); ++temp) {
+                emitDrop(temp->first, temp->second);
+                zeroMemory(temp->first, temp->second);
+            }
+        }
+        temps.clear();
+    }
+
+    TypedValue genTemp(ast::TempExpr& expr) {
+        auto value = genExpr(*expr.operand);
+        if (!needsDrop(value.type)) return value;
+        auto* slot = entryAlloca(llvmType(value.type), "temp");
+        {
+            llvm::IRBuilderBase::InsertPointGuard guard(builder);
+            builder.SetInsertPoint(slot->getParent(), std::next(slot->getIterator()));
+            zeroMemory(slot, value.type);
+        }
+        builder.CreateStore(value.value, slot);
+        temps.emplace_back(slot, value.type);
+        return value;
+    }
+
+    TypedValue genMove(ast::MoveExpr& expr) {
+        auto address = genAddress(*expr.operand);
+        Type type = *address.type.pointee;
+        auto* value = builder.CreateLoad(llvmType(type), address.value);
+        zeroMemory(address.value, type);
+        return TypedValue{value, type};
+    }
+
     void emitDefaultReturn() {
+        dropScopesFrom(0);
         if (curIsMain) builder.CreateRet(llvm::ConstantInt::get(i32Ty, 0));
         else if (curReturnType.kind == TypeKind::Void) builder.CreateRetVoid();
         else builder.CreateRet(llvm::Constant::getNullValue(llvmType(curReturnType)));
+    }
+
+    unsigned long typeAlign(const Type& t) {
+        if (t.kind == TypeKind::Array) return typeAlign(*t.elementType);
+        if (t.kind != TypeKind::Struct) return typeSize(t);
+        unsigned long align = 1;
+        auto it = checker.structs().find(t.structName);
+        if (it != checker.structs().end()) for (auto& f : it->second) align = std::max(align, typeAlign(f.second));
+        return align;
+    }
+
+    static unsigned long alignUp(unsigned long value, unsigned long align) {
+        return (value + align - 1) / align * align;
     }
 
     unsigned long typeSize(const Type& t) {
@@ -308,8 +472,10 @@ struct Codegen::Impl {
             case TypeKind::Struct: {
                 unsigned long total = 0;
                 auto it = checker.structs().find(t.structName);
-                if (it != checker.structs().end()) for (auto& f : it->second) total += typeSize(f.second);
-                return total;
+                if (it != checker.structs().end()) {
+                    for (auto& f : it->second) total = alignUp(total, typeAlign(f.second)) + typeSize(f.second);
+                }
+                return alignUp(total, typeAlign(t));
             }
             default: return 8;
         }
@@ -319,96 +485,6 @@ struct Codegen::Impl {
         auto& entry = curFn->getEntryBlock();
         llvm::IRBuilder<> entryBuilder(&entry, entry.begin());
         return entryBuilder.CreateAlloca(type, nullptr, name);
-    }
-
-    llvm::Value* allocSlot(const std::string& name, const Type& type) {
-        if (capturedInCurrentFn.count(name)) return callRtAlloc(llvm::ConstantInt::get(i64Ty, typeSize(type)));
-        return entryAlloca(llvmType(type), name);
-    }
-
-    void collectCapturedExpr(ast::Expression& expr, std::unordered_set<std::string>& out) {
-        if (auto* n = std::get_if<ast::TemplateStringExpr>(&expr.node)) {
-            for (auto& part : n->parts) {
-                if (auto* e = std::get_if<ast::TemplateExprPart>(&part)) collectCapturedExpr(*e->expr, out);
-            }
-        } else if (auto* n = std::get_if<ast::BinaryExpr>(&expr.node)) {
-            collectCapturedExpr(*n->left, out);
-            collectCapturedExpr(*n->right, out);
-        } else if (auto* n = std::get_if<ast::UnaryExpr>(&expr.node)) {
-            collectCapturedExpr(*n->operand, out);
-        } else if (auto* n = std::get_if<ast::CallExpr>(&expr.node)) {
-            for (auto& a : n->args) collectCapturedExpr(a, out);
-        } else if (auto* n = std::get_if<ast::MethodCallExpr>(&expr.node)) {
-            for (auto& a : n->args) collectCapturedExpr(a, out);
-        } else if (auto* n = std::get_if<ast::ArrayAccessExpr>(&expr.node)) {
-            collectCapturedExpr(*n->index, out);
-        } else if (auto* n = std::get_if<ast::StringIndexExpr>(&expr.node)) {
-            collectCapturedExpr(*n->str, out);
-            collectCapturedExpr(*n->index, out);
-        } else if (auto* n = std::get_if<ast::AddressOfExpr>(&expr.node)) {
-            collectCapturedExpr(*n->operand, out);
-        } else if (auto* n = std::get_if<ast::DerefExpr>(&expr.node)) {
-            collectCapturedExpr(*n->operand, out);
-        } else if (auto* n = std::get_if<ast::CastExpr>(&expr.node)) {
-            collectCapturedExpr(*n->operand, out);
-        } else if (auto* n = std::get_if<ast::FieldAccessExpr>(&expr.node)) {
-            collectCapturedExpr(*n->object, out);
-        } else if (auto* n = std::get_if<ast::FunctionLiteralExpr>(&expr.node)) {
-            for (auto& name : n->capturedVars) out.insert(name);
-        } else if (auto* n = std::get_if<ast::StructLiteralExpr>(&expr.node)) {
-            for (auto& [fname, fexpr] : n->fields) { (void)fname; collectCapturedExpr(fexpr, out); }
-        } else if (auto* n = std::get_if<ast::ReplaceExpr>(&expr.node)) {
-            collectCapturedExpr(*n->target, out);
-            collectCapturedExpr(*n->value, out);
-        } else if (auto* n = std::get_if<ast::SwapExpr>(&expr.node)) {
-            collectCapturedExpr(*n->first, out);
-            collectCapturedExpr(*n->second, out);
-        } else if (auto* n = std::get_if<ast::MakeSliceExpr>(&expr.node)) {
-            collectCapturedExpr(*n->data, out);
-            collectCapturedExpr(*n->low, out);
-            collectCapturedExpr(*n->high, out);
-            collectCapturedExpr(*n->limit, out);
-        } else if (auto* n = std::get_if<ast::ElementPtrExpr>(&expr.node)) {
-            collectCapturedExpr(*n->data, out);
-            collectCapturedExpr(*n->index, out);
-            collectCapturedExpr(*n->length, out);
-        }
-    }
-
-    void collectCapturedStmt(ast::Statement& stmt, std::unordered_set<std::string>& out) {
-        if (auto* n = std::get_if<ast::VarDeclStmt>(&stmt.node)) {
-            if (n->value) collectCapturedExpr(*n->value, out);
-        } else if (auto* n = std::get_if<ast::AssignmentStmt>(&stmt.node)) {
-            collectCapturedExpr(n->value, out);
-        } else if (auto* n = std::get_if<ast::ArrayAssignmentStmt>(&stmt.node)) {
-            collectCapturedExpr(n->index, out);
-            collectCapturedExpr(n->value, out);
-        } else if (auto* n = std::get_if<ast::PointerAssignmentStmt>(&stmt.node)) {
-            collectCapturedExpr(n->target, out);
-            collectCapturedExpr(n->value, out);
-        } else if (auto* n = std::get_if<ast::FieldAssignmentStmt>(&stmt.node)) {
-            collectCapturedExpr(n->object, out);
-            collectCapturedExpr(n->value, out);
-        } else if (auto* n = std::get_if<ast::IfStmt>(&stmt.node)) {
-            collectCapturedExpr(n->condition, out);
-            for (auto& s : n->thenBody) collectCapturedStmt(s, out);
-            if (n->elseBody) for (auto& s : *n->elseBody) collectCapturedStmt(s, out);
-        } else if (auto* n = std::get_if<ast::ForStmt>(&stmt.node)) {
-            if (n->condition) collectCapturedExpr(*n->condition, out);
-            for (auto& s : n->body) collectCapturedStmt(s, out);
-        } else if (auto* n = std::get_if<ast::ReturnStmt>(&stmt.node)) {
-            if (n->value) collectCapturedExpr(*n->value, out);
-        } else if (auto* n = std::get_if<ast::ExpressionStmt>(&stmt.node)) {
-            collectCapturedExpr(n->expr, out);
-        } else if (auto* n = std::get_if<ast::ComptimeStmt>(&stmt.node)) {
-            for (auto& s : n->body) collectCapturedStmt(s, out);
-        }
-    }
-
-    std::unordered_set<std::string> collectCapturedNames(std::vector<ast::Statement>& body) {
-        std::unordered_set<std::string> out;
-        for (auto& stmt : body) collectCapturedStmt(stmt, out);
-        return out;
     }
 
     void defineFunction(ast::Function& f, const std::string& modulePrefix) {
@@ -422,13 +498,17 @@ struct Codegen::Impl {
         Type savedRet = curReturnType;
         bool savedIsMain = curIsMain;
         std::string savedModulePrefix = currentModulePrefix;
+        auto savedDrops = std::move(dropScopes);
+        auto savedTemps = std::move(temps);
+        auto savedLoopDrops = std::move(loopDropDepths);
+        dropScopes.assign(1, {});
+        temps.clear();
+        loopDropDepths.clear();
         auto savedLocals = std::move(locals);
-        auto savedCaptured = std::move(capturedInCurrentFn);
         auto savedInsertBB = builder.GetInsertBlock();
         auto savedInsertPt = builder.GetInsertPoint();
 
         locals.clear();
-        capturedInCurrentFn = collectCapturedNames(f.body);
         curFn = fn;
         curReturnType = sig.returnType;
         curIsMain = isMain;
@@ -453,8 +533,10 @@ struct Codegen::Impl {
 
         if (f.receiver && f.receiver->mode == ast::ParamMode::Own) {
             auto& receiver = locals.at(f.receiver->name);
-            auto* copy = allocSlot(f.receiver->name, receiver.type);
+            auto* copy = entryAlloca(llvmType(receiver.type), f.receiver->name);
             builder.CreateStore(builder.CreateLoad(llvmType(receiver.type), receiver.addr), copy);
+            if (needsDrop(receiver.type)) zeroMemory(receiver.addr, receiver.type);
+            ownSlot(copy, receiver.type);
             receiver.addr = copy;
         }
 
@@ -467,9 +549,10 @@ struct Codegen::Impl {
                 locals[p.name] = LocalVar{argVal, pType};
                 continue;
             }
-            auto* slot = allocSlot(p.name, pType);
+            auto* slot = entryAlloca(llvmType(pType), p.name);
             builder.CreateStore(argVal, slot);
             locals[p.name] = LocalVar{slot, pType};
+            if (p.mode == ast::ParamMode::Own) ownSlot(slot, pType);
         }
 
         for (auto& stmt : f.body) genStatement(stmt);
@@ -480,8 +563,10 @@ struct Codegen::Impl {
         curReturnType = savedRet;
         curIsMain = savedIsMain;
         currentModulePrefix = savedModulePrefix;
+        dropScopes = std::move(savedDrops);
+        temps = std::move(savedTemps);
+        loopDropDepths = std::move(savedLoopDrops);
         locals = std::move(savedLocals);
-        capturedInCurrentFn = std::move(savedCaptured);
         if (savedInsertBB) builder.SetInsertPoint(savedInsertBB, savedInsertPt);
     }
 
@@ -497,7 +582,8 @@ struct Codegen::Impl {
             for (auto& cap : caps) {
                 auto* size = llvm::ConstantInt::get(i64Ty, typeSize(cap.type));
                 auto* box = callRtAlloc(size);
-                builder.CreateMemCpy(box, llvm::MaybeAlign(1), cap.addr, llvm::MaybeAlign(1), size);
+                callRuntime("agn_rt_memcpy", {ptrTy, ptrTy, i64Ty}, {box, cap.addr, size});
+                if (needsDrop(cap.type)) zeroMemory(cap.addr, cap.type);
                 cap.addr = box;
             }
         }
@@ -517,13 +603,17 @@ struct Codegen::Impl {
         auto* savedEnv = curEnv;
         Type savedRet = curReturnType;
         bool savedIsMain = curIsMain;
+        auto savedDrops = std::move(dropScopes);
+        auto savedTemps = std::move(temps);
+        auto savedLoopDrops = std::move(loopDropDepths);
+        dropScopes.assign(1, {});
+        temps.clear();
+        loopDropDepths.clear();
         auto savedLocals = std::move(locals);
-        auto savedCaptured = std::move(capturedInCurrentFn);
         auto savedInsertBB = builder.GetInsertBlock();
         auto savedInsertPt = builder.GetInsertPoint();
 
         locals.clear();
-        capturedInCurrentFn = collectCapturedNames(lit.body);
         curFn = fn;
         curReturnType = retType;
         curIsMain = false;
@@ -537,14 +627,14 @@ struct Codegen::Impl {
         curEnv = envArg;
 
         for (size_t i = 0; i < caps.size(); i++) {
-            auto* slotPtr = builder.CreateGEP(ptrTy, envArg, {llvm::ConstantInt::get(i64Ty, int64_t(i + 1))});
+            auto* slotPtr = builder.CreateGEP(ptrTy, envArg, {llvm::ConstantInt::get(i64Ty, int64_t(i + 2))});
             auto* addr = builder.CreateLoad(ptrTy, slotPtr);
             locals[caps[i].name] = LocalVar{addr, caps[i].type};
         }
         for (size_t i = 0; i < lit.params.size(); i++) {
             llvm::Argument* argVal = &*argIt++;
             argVal->setName(lit.params[i].name);
-            auto* slot = allocSlot(lit.params[i].name, paramTypes[i]);
+            auto* slot = entryAlloca(llvmType(paramTypes[i]), lit.params[i].name);
             builder.CreateStore(argVal, slot);
             locals[lit.params[i].name] = LocalVar{slot, paramTypes[i]};
         }
@@ -556,15 +646,24 @@ struct Codegen::Impl {
         curEnv = savedEnv;
         curReturnType = savedRet;
         curIsMain = savedIsMain;
+        dropScopes = std::move(savedDrops);
+        temps = std::move(savedTemps);
+        loopDropDepths = std::move(savedLoopDrops);
         locals = std::move(savedLocals);
-        capturedInCurrentFn = std::move(savedCaptured);
         if (savedInsertBB) builder.SetInsertPoint(savedInsertBB, savedInsertPt);
 
-        unsigned long totalSlots = 1 + caps.size();
+        unsigned long totalSlots = 2 + caps.size();
         llvm::Value* obj = callRtAlloc(llvm::ConstantInt::get(i64Ty, totalSlots * 8));
         builder.CreateStore(fn, obj);
+        llvm::Value* dropper = llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(ptrTy));
+        if (lit.byValue) {
+            std::vector<Type> captured;
+            for (auto& cap : caps) captured.push_back(cap.type);
+            dropper = closureDropFunction(captured);
+        }
+        builder.CreateStore(dropper, builder.CreateGEP(ptrTy, obj, {llvm::ConstantInt::get(i64Ty, 1)}));
         for (size_t i = 0; i < caps.size(); i++) {
-            auto* slotPtr = builder.CreateGEP(ptrTy, obj, {llvm::ConstantInt::get(i64Ty, int64_t(i + 1))});
+            auto* slotPtr = builder.CreateGEP(ptrTy, obj, {llvm::ConstantInt::get(i64Ty, int64_t(i + 2))});
             builder.CreateStore(caps[i].addr, slotPtr);
         }
 
@@ -577,7 +676,9 @@ struct Codegen::Impl {
 
     TypedValue wrapNamedFunctionAsValue(const std::string& name, const FunctionSignature& sig) {
         llvm::Function* fn = functionTable.at(name);
-        llvm::Value* obj = callRtAlloc(llvm::ConstantInt::get(i64Ty, 8));
+        llvm::Value* obj = callRtAlloc(llvm::ConstantInt::get(i64Ty, 16));
+        builder.CreateStore(llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(ptrTy)),
+                            builder.CreateGEP(ptrTy, obj, {llvm::ConstantInt::get(i64Ty, 1)}));
         builder.CreateStore(fn, obj);
         Type t;
         t.kind = TypeKind::Function;
@@ -930,6 +1031,8 @@ struct Codegen::Impl {
     }
 
     TypedValue genExpr(ast::Expression& expr) {
+        if (auto* n = std::get_if<ast::TempExpr>(&expr.node)) return genTemp(*n);
+        if (auto* n = std::get_if<ast::MoveExpr>(&expr.node)) return genMove(*n);
         if (auto* n = std::get_if<ast::ReplaceExpr>(&expr.node)) return genReplace(*n);
         if (auto* n = std::get_if<ast::SwapExpr>(&expr.node)) return genSwap(*n);
         if (auto* n = std::get_if<ast::ElementPtrExpr>(&expr.node)) return genElementPtr(*n);
@@ -1111,7 +1214,7 @@ struct Codegen::Impl {
         if (auto* n = std::get_if<ast::StructLiteralExpr>(&expr.node)) {
             auto& fields = checker.structs().at(n->structName);
             auto* structTy = structTypes.at(n->structName);
-            llvm::Value* agg = llvm::UndefValue::get(structTy);
+            llvm::Value* agg = llvm::Constant::getNullValue(structTy);
             for (auto& [fname, fexpr] : n->fields) {
                 for (size_t i = 0; i < fields.size(); i++) {
                     if (fields[i].first == fname) {
@@ -1225,25 +1328,35 @@ struct Codegen::Impl {
 
     void genBlock(std::vector<ast::Statement>& body) {
         auto outer = locals;
+        dropScopes.emplace_back();
         for (auto& stmt : body) genStatement(stmt);
+        if (!currentBlockTerminated()) dropScopesFrom(dropScopes.size() - 1);
+        dropScopes.pop_back();
         locals = std::move(outer);
     }
 
     void genStatement(ast::Statement& stmt) {
         if (currentBlockTerminated()) return;
+        genStatementNode(stmt);
+        flushTemps();
+    }
+
+    void genStatementNode(ast::Statement& stmt) {
         if (auto* n = std::get_if<ast::VarDeclStmt>(&stmt.node)) {
             Type declared = n->varType.empty() ? Type{TypeKind::Unknown} : checker.resolveTypeString(n->varType);
             if (n->value) {
                 auto val = genExpr(*n->value);
                 Type finalType = declared.kind == TypeKind::Unknown ? val.type : declared;
-                auto* slot = allocSlot(n->name, finalType);
+                auto* slot = entryAlloca(llvmType(finalType), n->name);
                 auto* toStore = coerceValue(val, finalType);
                 builder.CreateStore(toStore, slot);
                 locals[n->name] = LocalVar{slot, finalType};
+                ownSlot(slot, finalType);
             } else {
-                auto* slot = allocSlot(n->name, declared);
-                builder.CreateStore(llvm::Constant::getNullValue(llvmType(declared)), slot);
+                auto* slot = entryAlloca(llvmType(declared), n->name);
+                zeroMemory(slot, declared);
                 locals[n->name] = LocalVar{slot, declared};
+                ownSlot(slot, declared);
             }
             return;
         }
@@ -1253,13 +1366,16 @@ struct Codegen::Impl {
             arr.elementType = std::make_shared<Type>(elem);
             arr.arraySize = n->size;
             auto* slot = entryAlloca(llvmType(arr), n->name);
+            zeroMemory(slot, arr);
             locals[n->name] = LocalVar{slot, arr};
+            ownSlot(slot, arr);
             return;
         }
         if (auto* n = std::get_if<ast::AssignmentStmt>(&stmt.node)) {
             auto& lv = locals.at(n->name);
             auto val = genExpr(n->value);
             auto* toStore = coerceValue(val, lv.type);
+            emitDrop(lv.addr, lv.type);
             builder.CreateStore(toStore, lv.addr);
             return;
         }
@@ -1269,14 +1385,18 @@ struct Codegen::Impl {
             auto val = genExpr(n->value);
             auto* arrTy = llvmType(lv.type);
             auto* elemPtr = builder.CreateGEP(arrTy, lv.addr, {llvm::ConstantInt::get(i64Ty, 0), toI64(idx)});
-            builder.CreateStore(coerceValue(val, *lv.type.elementType), elemPtr);
+            auto* toStore = coerceValue(val, *lv.type.elementType);
+            emitDrop(elemPtr, *lv.type.elementType);
+            builder.CreateStore(toStore, elemPtr);
             return;
         }
         if (auto* n = std::get_if<ast::PointerAssignmentStmt>(&stmt.node)) {
             auto target = genExpr(n->target);
             auto val = genExpr(n->value);
             Type pointee = target.type.pointee ? *target.type.pointee : Type{TypeKind::I64};
-            builder.CreateStore(coerceValue(val, pointee), target.value);
+            auto* toStore = coerceValue(val, pointee);
+            emitDrop(target.value, pointee);
+            builder.CreateStore(toStore, target.value);
             return;
         }
         if (auto* n = std::get_if<ast::FieldAssignmentStmt>(&stmt.node)) {
@@ -1291,12 +1411,15 @@ struct Codegen::Impl {
             auto* structTy = structTypes.at(lv.type.structName);
             auto* fieldPtr = builder.CreateStructGEP(structTy, lv.addr, unsigned(idx));
             auto val = genExpr(n->value);
-            builder.CreateStore(coerceValue(val, fieldType), fieldPtr);
+            auto* toStore = coerceValue(val, fieldType);
+            emitDrop(fieldPtr, fieldType);
+            builder.CreateStore(toStore, fieldPtr);
             return;
         }
         if (auto* n = std::get_if<ast::IfStmt>(&stmt.node)) {
             auto cond = genExpr(n->condition);
             auto* condVal = toCond(cond);
+            flushTemps();
             auto* thenBB = llvm::BasicBlock::Create(ctx, "then", curFn);
             auto* endBB = llvm::BasicBlock::Create(ctx, "endif", curFn);
             llvm::BasicBlock* elseBB = n->elseBody ? llvm::BasicBlock::Create(ctx, "else", curFn) : nullptr;
@@ -1323,14 +1446,18 @@ struct Codegen::Impl {
             builder.SetInsertPoint(condBB);
             if (n->condition) {
                 auto cond = genExpr(*n->condition);
-                builder.CreateCondBr(toCond(cond), bodyBB, endBB);
+                auto* condVal = toCond(cond);
+                flushTemps();
+                builder.CreateCondBr(condVal, bodyBB, endBB);
             } else {
                 builder.CreateBr(bodyBB);
             }
 
             builder.SetInsertPoint(bodyBB);
             loopStack.push_back({condBB, endBB});
+            loopDropDepths.push_back(dropScopes.size());
             genBlock(n->body);
+            loopDropDepths.pop_back();
             loopStack.pop_back();
             if (!currentBlockTerminated()) builder.CreateBr(condBB);
 
@@ -1338,10 +1465,12 @@ struct Codegen::Impl {
             return;
         }
         if (std::get_if<ast::BreakStmt>(&stmt.node)) {
+            dropScopesFrom(loopDropDepths.back());
             builder.CreateBr(loopStack.back().second);
             return;
         }
         if (std::get_if<ast::ContinueStmt>(&stmt.node)) {
+            dropScopesFrom(loopDropDepths.back());
             builder.CreateBr(loopStack.back().first);
             return;
         }
@@ -1349,9 +1478,12 @@ struct Codegen::Impl {
             if (n->value) {
                 auto val = genExpr(*n->value);
                 auto* toRet = coerceValue(val, curReturnType);
+                flushTemps();
+                dropScopesFrom(0);
                 if (curIsMain) builder.CreateRet(builder.CreateTrunc(toRet, i32Ty));
                 else builder.CreateRet(toRet);
             } else {
+                dropScopesFrom(0);
                 if (curIsMain) builder.CreateRet(llvm::ConstantInt::get(i32Ty, 0));
                 else builder.CreateRetVoid();
             }

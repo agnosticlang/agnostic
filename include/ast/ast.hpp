@@ -83,6 +83,7 @@ struct MethodCallExpr {
 
     MethodCallKind kind = MethodCallKind::ModuleFunction;
     std::string resolvedStructName;
+    bool exclusiveReceiver = false;
 };
 
 struct ArrayAccessExpr {
@@ -95,7 +96,10 @@ struct StringIndexExpr {
     std::unique_ptr<Expression> index;
 };
 
-struct AddressOfExpr { std::unique_ptr<Expression> operand; };
+struct AddressOfExpr {
+    std::unique_ptr<Expression> operand;
+    bool exclusive = false;
+};
 struct DerefExpr { std::unique_ptr<Expression> operand; };
 
 struct CastExpr {
@@ -131,6 +135,14 @@ struct ReplaceExpr {
     std::unique_ptr<Expression> value;
 };
 
+struct TempExpr {
+    std::unique_ptr<Expression> operand;
+};
+
+struct MoveExpr {
+    std::unique_ptr<Expression> operand;
+};
+
 struct SwapExpr {
     std::unique_ptr<Expression> first;
     std::unique_ptr<Expression> second;
@@ -150,6 +162,7 @@ struct MakeSliceExpr {
     std::string elementType;
     std::string sliceType;
     bool fromPointer = false;
+    bool exclusive = false;
 };
 
 struct ElementPtrExpr {
@@ -164,7 +177,7 @@ struct Expression {
         NumberExpr, FloatExpr, BoolExpr, StringExpr, TemplateStringExpr, IdentifierExpr,
         BinaryExpr, UnaryExpr, CallExpr, MethodCallExpr, ArrayAccessExpr,
         StringIndexExpr, AddressOfExpr, DerefExpr, FieldAccessExpr,
-        FunctionLiteralExpr, StructLiteralExpr, CastExpr, SliceExpr, MakeSliceExpr, ElementPtrExpr, ArgModeExpr, ReplaceExpr, SwapExpr> node;
+        FunctionLiteralExpr, StructLiteralExpr, CastExpr, SliceExpr, MakeSliceExpr, ElementPtrExpr, ArgModeExpr, ReplaceExpr, SwapExpr, TempExpr, MoveExpr> node;
 };
 
 struct VarDeclStmt {

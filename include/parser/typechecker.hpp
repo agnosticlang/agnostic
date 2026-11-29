@@ -108,6 +108,9 @@ private:
     std::optional<int64_t> checkPattern(ast::Expression& pattern, const Type& subject);
     size_t matchCount_ = 0;
     Type checkExpression(ast::Expression& expr);
+    Type checkExpressionNode(ast::Expression& expr);
+    bool createsOwnedValue(const ast::Expression& expr);
+    void checkOperandAccess(const std::vector<const ast::Expression*>& operands, const std::vector<Type>& types);
     Type checkFunctionLiteral(ast::FunctionLiteralExpr& lit);
 
     std::optional<Type> lookupVar(const std::string& name);

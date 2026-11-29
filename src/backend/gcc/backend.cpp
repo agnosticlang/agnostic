@@ -71,7 +71,12 @@ struct GccBackend::Impl {
     std::string currentModulePrefix;
     std::vector<std::pair<gcc_jit_block*, gcc_jit_block*>> loopStack; // {continueTarget, breakTarget}
     std::unordered_map<std::string, LocalVar> locals;
-    std::unordered_set<std::string> capturedInCurrentFn;
+    using Owned = std::vector<std::pair<gcc_jit_rvalue*, Type>>;
+    std::vector<Owned> dropScopes;
+    Owned temps;
+    std::vector<size_t> loopDropDepths;
+    std::unordered_map<std::string, gcc_jit_function*> dropFunctions;
+    gcc_jit_block* initBlock = nullptr;
 
     Impl(agn::parser::TypeChecker& c, const std::string& name) : checker(c) {
         ctxt = gcc_jit_context_acquire();
@@ -189,13 +194,185 @@ struct GccBackend::Impl {
 
     gcc_jit_rvalue* constI64(long v) { return gcc_jit_context_new_rvalue_from_long(ctxt, i64Ty, v); }
 
+    bool needsDrop(const Type& type) {
+        if (type.kind == TypeKind::String || type.kind == TypeKind::Function) return true;
+        if (type.kind == TypeKind::Array) return needsDrop(*type.elementType);
+        if (type.kind != TypeKind::Struct) return false;
+        auto found = checker.structs().find(type.structName);
+        if (found == checker.structs().end()) return false;
+        for (auto& field : found->second) {
+            if (needsDrop(field.second)) return true;
+        }
+        return false;
+    }
+
+    gcc_jit_function* newDropFunction() {
+        auto* param = gcc_jit_context_new_param(ctxt, loc, ptrTy, "value");
+        std::string name = "agn_drop_" + std::to_string(tempCounter++);
+        return gcc_jit_context_new_function(ctxt, loc, GCC_JIT_FUNCTION_INTERNAL, voidTy, name.c_str(), 1, &param, 0);
+    }
+
+    void callDrop(gcc_jit_function* fn, gcc_jit_rvalue* address) {
+        gcc_jit_rvalue* argument = bitcast(address, ptrTy);
+        gcc_jit_block_add_eval(curBlock, loc, gcc_jit_context_new_call(ctxt, loc, fn, 1, &argument));
+    }
+
+    gcc_jit_rvalue* loadFrom(gcc_jit_rvalue* address, gcc_jit_type* type) {
+        auto* typed = bitcast(address, gcc_jit_type_get_pointer(type));
+        return gcc_jit_lvalue_as_rvalue(gcc_jit_rvalue_dereference(typed, loc));
+    }
+
+    template <typename Body>
+    void inFunction(gcc_jit_function* fn, Body body) {
+        auto* savedFn = curFn;
+        auto* savedBlock = curBlock;
+        bool savedTerminated = blockTerminated;
+        curFn = fn;
+        switchBlock(gcc_jit_function_new_block(fn, "entry"));
+        body(gcc_jit_param_as_rvalue(gcc_jit_function_get_param(fn, 0)));
+        endWithVoidReturn();
+        curFn = savedFn;
+        curBlock = savedBlock;
+        blockTerminated = savedTerminated;
+    }
+
+    gcc_jit_function* dropFunction(const Type& type) {
+        std::string key = type.toString();
+        auto found = dropFunctions.find(key);
+        if (found != dropFunctions.end()) return found->second;
+        auto* fn = newDropFunction();
+        dropFunctions[key] = fn;
+
+        inFunction(fn, [&](gcc_jit_rvalue* value) {
+            if (type.kind == TypeKind::String) {
+                callRt("agn_rt_free", voidTy, {ptrTy}, {bitcast(loadFrom(value, ptrTy), ptrTy)});
+            } else if (type.kind == TypeKind::Function) {
+                callRt("agn_rt_drop_closure", voidTy, {ptrTy}, {bitcast(loadFrom(value, ptrTy), ptrTy)});
+            } else if (type.kind == TypeKind::Struct) {
+                auto& fields = checker.structs().at(type.structName);
+                auto* structGcc = structTypes.at(type.structName);
+                auto* typed = bitcast(value, gcc_jit_type_get_pointer(gccType(type)));
+                for (size_t i = 0; i < fields.size(); i++) {
+                    if (!needsDrop(fields[i].second)) continue;
+                    auto* field = gcc_jit_rvalue_dereference_field(typed, loc, gcc_jit_struct_get_field(structGcc, i));
+                    emitDrop(gcc_jit_lvalue_get_address(field, loc), fields[i].second);
+                }
+            } else {
+                auto* counter = gcc_jit_function_new_local(curFn, loc, i64Ty, "i");
+                gcc_jit_block_add_assignment(curBlock, loc, counter, constI64(0));
+                auto* condBB = gcc_jit_function_new_block(curFn, "cond");
+                auto* bodyBB = gcc_jit_function_new_block(curFn, "body");
+                auto* endBB = gcc_jit_function_new_block(curFn, "end");
+                endWithJump(condBB);
+                switchBlock(condBB);
+                auto* more = gcc_jit_context_new_comparison(ctxt, loc, GCC_JIT_COMPARISON_LT,
+                                                            gcc_jit_lvalue_as_rvalue(counter),
+                                                            constI64(long(type.arraySize)));
+                endWithConditional(more, bodyBB, endBB);
+                switchBlock(bodyBB);
+                auto* base = bitcast(value, gcc_jit_type_get_pointer(gccType(*type.elementType)));
+                auto* element = gcc_jit_context_new_array_access(ctxt, loc, base, gcc_jit_lvalue_as_rvalue(counter));
+                emitDrop(gcc_jit_lvalue_get_address(element, loc), *type.elementType);
+                gcc_jit_block_add_assignment_op(curBlock, loc, counter, GCC_JIT_BINARY_OP_PLUS, constI64(1));
+                endWithJump(condBB);
+                switchBlock(endBB);
+            }
+        });
+        return fn;
+    }
+
+    gcc_jit_function* closureDropFunction(const std::vector<Type>& captured) {
+        auto* fn = newDropFunction();
+        inFunction(fn, [&](gcc_jit_rvalue* closure) {
+            auto* slots = bitcast(closure, gcc_jit_type_get_pointer(ptrTy));
+            for (size_t i = 0; i < captured.size(); i++) {
+                auto* slot = gcc_jit_context_new_array_access(ctxt, loc, slots, constI64(long(i + 2)));
+                auto* box = materialize(gcc_jit_lvalue_as_rvalue(slot), ptrTy);
+                emitDrop(box, captured[i]);
+                callRt("agn_rt_free", voidTy, {ptrTy}, {box});
+            }
+        });
+        return fn;
+    }
+
+    void emitDrop(gcc_jit_rvalue* address, const Type& type) {
+        if (!needsDrop(type)) return;
+        callDrop(dropFunction(type), address);
+    }
+
+    void zeroMemory(gcc_jit_rvalue* address, const Type& type) {
+        callRt("agn_rt_memzero", voidTy, {ptrTy, i64Ty}, {bitcast(address, ptrTy), constI64(long(typeSize(type)))});
+    }
+
+    gcc_jit_rvalue* slotAddress(LocalVar slot) {
+        return bitcast(gcc_jit_lvalue_get_address(accessLocal(slot), loc), ptrTy);
+    }
+
+    void ownSlot(LocalVar slot, const Type& type) {
+        if (needsDrop(type)) dropScopes.back().emplace_back(slotAddress(slot), type);
+    }
+
+    void dropScopesFrom(size_t depth) {
+        for (size_t i = dropScopes.size(); i-- > depth;) {
+            for (auto entry = dropScopes[i].rbegin(); entry != dropScopes[i].rend(); ++entry) {
+                emitDrop(entry->first, entry->second);
+            }
+        }
+    }
+
+    void flushTemps() {
+        if (!blockTerminated) {
+            for (auto temp = temps.rbegin(); temp != temps.rend(); ++temp) {
+                emitDrop(temp->first, temp->second);
+                zeroMemory(temp->first, temp->second);
+            }
+        }
+        temps.clear();
+    }
+
+    TypedValue genTemp(ast::TempExpr& expr) {
+        auto value = genExpr(*expr.operand);
+        if (!needsDrop(value.type)) return value;
+        auto* copy = materialize(value.value, gccType(value.type));
+        LocalVar slot = allocSlot("temp" + std::to_string(tempCounter++), value.type);
+        auto* address = slotAddress(slot);
+
+        auto* savedBlock = curBlock;
+        bool savedTerminated = blockTerminated;
+        switchBlock(initBlock);
+        zeroMemory(address, value.type);
+        curBlock = savedBlock;
+        blockTerminated = savedTerminated;
+
+        gcc_jit_block_add_assignment(curBlock, loc, accessLocal(slot), copy);
+        temps.emplace_back(address, value.type);
+        return TypedValue{copy, value.type};
+    }
+
+    TypedValue genMove(ast::MoveExpr& expr) {
+        auto address = genAddress(*expr.operand);
+        Type type = *address.type.pointee;
+        auto* value = materialize(loadFrom(address.value, gccType(type)), gccType(type));
+        zeroMemory(address.value, type);
+        return TypedValue{value, type};
+    }
+
+    gcc_jit_block* beginBody(gcc_jit_function* fn) {
+        initBlock = gcc_jit_function_new_block(fn, "entry");
+        auto* body = gcc_jit_function_new_block(fn, "body");
+        switchBlock(body);
+        return body;
+    }
+
     void emitDefaultReturn() {
+        dropScopesFrom(0);
         if (curIsMain) {
             endWithReturn(gcc_jit_context_new_rvalue_from_int(ctxt, i32Ty, 0));
         } else if (curReturnType.kind == TypeKind::Void) {
             endWithVoidReturn();
         } else if (curReturnType.kind == TypeKind::Struct || curReturnType.kind == TypeKind::Array) {
             auto* tmp = gcc_jit_function_new_local(curFn, loc, gccType(curReturnType), "unreachable_ret");
+            zeroMemory(gcc_jit_lvalue_get_address(tmp, loc), curReturnType);
             endWithReturn(gcc_jit_lvalue_as_rvalue(tmp));
         } else if (curReturnType.kind == TypeKind::String || curReturnType.kind == TypeKind::Ptr ||
                    curReturnType.kind == TypeKind::Function) {
@@ -205,6 +382,19 @@ struct GccBackend::Impl {
         } else {
             endWithReturn(gcc_jit_context_new_rvalue_from_int(ctxt, gccType(curReturnType), 0));
         }
+    }
+
+    unsigned long typeAlign(const Type& t) {
+        if (t.kind == TypeKind::Array) return typeAlign(*t.elementType);
+        if (t.kind != TypeKind::Struct) return typeSize(t);
+        unsigned long align = 1;
+        auto it = checker.structs().find(t.structName);
+        if (it != checker.structs().end()) for (auto& f : it->second) align = std::max(align, typeAlign(f.second));
+        return align;
+    }
+
+    static unsigned long alignUp(unsigned long value, unsigned long align) {
+        return (value + align - 1) / align * align;
     }
 
     unsigned long typeSize(const Type& t) {
@@ -218,109 +408,18 @@ struct GccBackend::Impl {
             case TypeKind::Struct: {
                 unsigned long total = 0;
                 auto it = checker.structs().find(t.structName);
-                if (it != checker.structs().end()) for (auto& f : it->second) total += typeSize(f.second);
-                return total;
+                if (it != checker.structs().end()) {
+                    for (auto& f : it->second) total = alignUp(total, typeAlign(f.second)) + typeSize(f.second);
+                }
+                return alignUp(total, typeAlign(t));
             }
             default: return 8;
         }
     }
 
     LocalVar allocSlot(const std::string& name, const Type& type) {
-        if (capturedInCurrentFn.count(name)) {
-            auto* raw = callRtAlloc(constI64(long(typeSize(type))));
-            auto* typed = bitcast(raw, gcc_jit_type_get_pointer(gccType(type)));
-            auto* stash = gcc_jit_function_new_local(curFn, loc, gcc_jit_type_get_pointer(gccType(type)),
-                                                       (name + "_box").c_str());
-            gcc_jit_block_add_assignment(curBlock, loc, stash, typed);
-            return LocalVar{nullptr, gcc_jit_lvalue_as_rvalue(stash), type};
-        }
         auto* slot = gcc_jit_function_new_local(curFn, loc, gccType(type), name.c_str());
         return LocalVar{slot, nullptr, type};
-    }
-
-    void collectCapturedExpr(ast::Expression& expr, std::unordered_set<std::string>& out) {
-        if (auto* n = std::get_if<ast::TemplateStringExpr>(&expr.node)) {
-            for (auto& part : n->parts) {
-                if (auto* e = std::get_if<ast::TemplateExprPart>(&part)) collectCapturedExpr(*e->expr, out);
-            }
-        } else if (auto* n = std::get_if<ast::BinaryExpr>(&expr.node)) {
-            collectCapturedExpr(*n->left, out);
-            collectCapturedExpr(*n->right, out);
-        } else if (auto* n = std::get_if<ast::UnaryExpr>(&expr.node)) {
-            collectCapturedExpr(*n->operand, out);
-        } else if (auto* n = std::get_if<ast::CallExpr>(&expr.node)) {
-            for (auto& a : n->args) collectCapturedExpr(a, out);
-        } else if (auto* n = std::get_if<ast::MethodCallExpr>(&expr.node)) {
-            for (auto& a : n->args) collectCapturedExpr(a, out);
-        } else if (auto* n = std::get_if<ast::ArrayAccessExpr>(&expr.node)) {
-            collectCapturedExpr(*n->index, out);
-        } else if (auto* n = std::get_if<ast::StringIndexExpr>(&expr.node)) {
-            collectCapturedExpr(*n->str, out);
-            collectCapturedExpr(*n->index, out);
-        } else if (auto* n = std::get_if<ast::AddressOfExpr>(&expr.node)) {
-            collectCapturedExpr(*n->operand, out);
-        } else if (auto* n = std::get_if<ast::DerefExpr>(&expr.node)) {
-            collectCapturedExpr(*n->operand, out);
-        } else if (auto* n = std::get_if<ast::CastExpr>(&expr.node)) {
-            collectCapturedExpr(*n->operand, out);
-        } else if (auto* n = std::get_if<ast::FieldAccessExpr>(&expr.node)) {
-            collectCapturedExpr(*n->object, out);
-        } else if (auto* n = std::get_if<ast::FunctionLiteralExpr>(&expr.node)) {
-            for (auto& name : n->capturedVars) out.insert(name);
-        } else if (auto* n = std::get_if<ast::StructLiteralExpr>(&expr.node)) {
-            for (auto& [fname, fexpr] : n->fields) { (void)fname; collectCapturedExpr(fexpr, out); }
-        } else if (auto* n = std::get_if<ast::ReplaceExpr>(&expr.node)) {
-            collectCapturedExpr(*n->target, out);
-            collectCapturedExpr(*n->value, out);
-        } else if (auto* n = std::get_if<ast::SwapExpr>(&expr.node)) {
-            collectCapturedExpr(*n->first, out);
-            collectCapturedExpr(*n->second, out);
-        } else if (auto* n = std::get_if<ast::MakeSliceExpr>(&expr.node)) {
-            collectCapturedExpr(*n->data, out);
-            collectCapturedExpr(*n->low, out);
-            collectCapturedExpr(*n->high, out);
-            collectCapturedExpr(*n->limit, out);
-        } else if (auto* n = std::get_if<ast::ElementPtrExpr>(&expr.node)) {
-            collectCapturedExpr(*n->data, out);
-            collectCapturedExpr(*n->index, out);
-            collectCapturedExpr(*n->length, out);
-        }
-    }
-
-    void collectCapturedStmt(ast::Statement& stmt, std::unordered_set<std::string>& out) {
-        if (auto* n = std::get_if<ast::VarDeclStmt>(&stmt.node)) {
-            if (n->value) collectCapturedExpr(*n->value, out);
-        } else if (auto* n = std::get_if<ast::AssignmentStmt>(&stmt.node)) {
-            collectCapturedExpr(n->value, out);
-        } else if (auto* n = std::get_if<ast::ArrayAssignmentStmt>(&stmt.node)) {
-            collectCapturedExpr(n->index, out);
-            collectCapturedExpr(n->value, out);
-        } else if (auto* n = std::get_if<ast::PointerAssignmentStmt>(&stmt.node)) {
-            collectCapturedExpr(n->target, out);
-            collectCapturedExpr(n->value, out);
-        } else if (auto* n = std::get_if<ast::FieldAssignmentStmt>(&stmt.node)) {
-            collectCapturedExpr(n->object, out);
-            collectCapturedExpr(n->value, out);
-        } else if (auto* n = std::get_if<ast::IfStmt>(&stmt.node)) {
-            collectCapturedExpr(n->condition, out);
-            for (auto& s : n->thenBody) collectCapturedStmt(s, out);
-            if (n->elseBody) for (auto& s : *n->elseBody) collectCapturedStmt(s, out);
-        } else if (auto* n = std::get_if<ast::ForStmt>(&stmt.node)) {
-            if (n->condition) collectCapturedExpr(*n->condition, out);
-            for (auto& s : n->body) collectCapturedStmt(s, out);
-        } else if (auto* n = std::get_if<ast::ReturnStmt>(&stmt.node)) {
-            if (n->value) collectCapturedExpr(*n->value, out);
-        } else if (auto* n = std::get_if<ast::ExpressionStmt>(&stmt.node)) {
-            collectCapturedExpr(n->expr, out);
-        } else if (auto* n = std::get_if<ast::ComptimeStmt>(&stmt.node)) {
-            for (auto& s : n->body) collectCapturedStmt(s, out);
-        }
-    }
-
-    std::unordered_set<std::string> collectCapturedNames(std::vector<ast::Statement>& body) {
-        std::unordered_set<std::string> out;
-        for (auto& stmt : body) collectCapturedStmt(stmt, out);
-        return out;
     }
 
     static std::string mangleName(const std::string& key) {
@@ -359,8 +458,17 @@ struct GccBackend::Impl {
     gcc_jit_rvalue* getStringLiteral(const std::string& s) {
         auto it = stringLiterals.find(s);
         if (it != stringLiterals.end()) return it->second;
-        auto* lit = gcc_jit_context_new_string_literal(ctxt, s.c_str());
-        auto* cast = bitcast(lit, ptrTy);
+        std::string block(16, '\0');
+        block[8] = 4;
+        block += s;
+        block += '\0';
+        std::string name = "agn_str_" + std::to_string(tempCounter++);
+        auto* type = gcc_jit_context_new_array_type(ctxt, loc, u8Ty, int(block.size()));
+        auto* global = gcc_jit_context_new_global(ctxt, loc, GCC_JIT_GLOBAL_INTERNAL, type, name.c_str());
+        gcc_jit_global_set_initializer(global, block.data(), block.size());
+        auto* bytes = gcc_jit_context_new_array_access(
+            ctxt, loc, gcc_jit_lvalue_as_rvalue(global), gcc_jit_context_new_rvalue_from_int(ctxt, i64Ty, 16));
+        auto* cast = bitcast(gcc_jit_lvalue_get_address(bytes, loc), ptrTy);
         stringLiterals[s] = cast;
         return cast;
     }
@@ -429,17 +537,22 @@ struct GccBackend::Impl {
         Type savedRet = curReturnType;
         bool savedIsMain = curIsMain;
         std::string savedModulePrefix = currentModulePrefix;
+        auto savedDrops = std::move(dropScopes);
+        auto savedTemps = std::move(temps);
+        auto savedLoopDrops = std::move(loopDropDepths);
+        auto* savedInit = initBlock;
+        dropScopes.assign(1, {});
+        temps.clear();
+        loopDropDepths.clear();
         auto savedLocals = std::move(locals);
-        auto savedCaptured = std::move(capturedInCurrentFn);
 
         locals.clear();
-        capturedInCurrentFn = collectCapturedNames(f.body);
         curFn = fn;
         curReturnType = sig.returnType;
         curIsMain = isMain;
         currentModulePrefix = modulePrefix;
 
-        switchBlock(gcc_jit_function_new_block(fn, "entry"));
+        gcc_jit_block* bodyBlock = beginBody(fn);
 
         int argIndex = 0;
         if (isMain) {
@@ -460,6 +573,8 @@ struct GccBackend::Impl {
             LocalVar copy = allocSlot(f.receiver->name, receiver.type);
             gcc_jit_block_add_assignment(curBlock, loc, accessLocal(copy),
                                           gcc_jit_lvalue_as_rvalue(accessLocal(receiver)));
+            if (needsDrop(receiver.type)) zeroMemory(slotAddress(receiver), receiver.type);
+            ownSlot(copy, receiver.type);
             receiver = copy;
         }
 
@@ -475,10 +590,12 @@ struct GccBackend::Impl {
             LocalVar slot = allocSlot(p.name, pType);
             gcc_jit_block_add_assignment(curBlock, loc, accessLocal(slot), gcc_jit_param_as_rvalue(param));
             locals[p.name] = slot;
+            if (p.mode == ast::ParamMode::Own) ownSlot(slot, pType);
         }
 
         for (auto& stmt : f.body) genStatement(stmt);
         if (!blockTerminated) emitDefaultReturn();
+        gcc_jit_block_end_with_jump(initBlock, loc, bodyBlock);
 
         curFn = savedFn;
         curBlock = savedBlock;
@@ -487,8 +604,11 @@ struct GccBackend::Impl {
         curReturnType = savedRet;
         curIsMain = savedIsMain;
         currentModulePrefix = savedModulePrefix;
+        dropScopes = std::move(savedDrops);
+        temps = std::move(savedTemps);
+        loopDropDepths = std::move(savedLoopDrops);
+        initBlock = savedInit;
         locals = std::move(savedLocals);
-        capturedInCurrentFn = std::move(savedCaptured);
     }
 
     TypedValue genFunctionLiteral(ast::FunctionLiteralExpr& lit) {
@@ -502,11 +622,10 @@ struct GccBackend::Impl {
 
         if (lit.byValue) {
             for (auto& cap : caps) {
-                auto* typedPtr = gcc_jit_type_get_pointer(gccType(cap.type));
-                auto* box = materialize(callRtAlloc(constI64(long(typeSize(cap.type)))), ptrTy);
-                gcc_jit_block_add_assignment(
-                    curBlock, loc, gcc_jit_rvalue_dereference(bitcast(box, typedPtr), loc),
-                    gcc_jit_lvalue_as_rvalue(gcc_jit_rvalue_dereference(bitcast(cap.addr, typedPtr), loc)));
+                auto* size = constI64(long(typeSize(cap.type)));
+                auto* box = materialize(callRtAlloc(size), ptrTy);
+                callRt("agn_rt_memcpy", voidTy, {ptrTy, ptrTy, i64Ty}, {box, cap.addr, size});
+                if (needsDrop(cap.type)) zeroMemory(cap.addr, cap.type);
                 cap.addr = box;
             }
         }
@@ -530,23 +649,28 @@ struct GccBackend::Impl {
         auto* savedEnv = curEnv;
         Type savedRet = curReturnType;
         bool savedIsMain = curIsMain;
+        auto savedDrops = std::move(dropScopes);
+        auto savedTemps = std::move(temps);
+        auto savedLoopDrops = std::move(loopDropDepths);
+        auto* savedInit = initBlock;
+        dropScopes.assign(1, {});
+        temps.clear();
+        loopDropDepths.clear();
         auto savedLocals = std::move(locals);
-        auto savedCaptured = std::move(capturedInCurrentFn);
 
         locals.clear();
-        capturedInCurrentFn = collectCapturedNames(lit.body);
         curFn = fn;
         curReturnType = retType;
         curIsMain = false;
 
-        switchBlock(gcc_jit_function_new_block(fn, "entry"));
+        gcc_jit_block* bodyBlock = beginBody(fn);
 
         auto* envParam = gcc_jit_function_get_param(fn, 0);
         curEnv = gcc_jit_param_as_rvalue(envParam);
 
         for (size_t i = 0; i < caps.size(); i++) {
             auto* slotArr = bitcast(curEnv, gcc_jit_type_get_pointer(ptrTy));
-            auto* elemLv = gcc_jit_context_new_array_access(ctxt, loc, slotArr, constI64(long(i + 1)));
+            auto* elemLv = gcc_jit_context_new_array_access(ctxt, loc, slotArr, constI64(long(i + 2)));
             auto* rawAddr = materialize(gcc_jit_lvalue_as_rvalue(elemLv), ptrTy);
             auto* typedAddr = bitcast(rawAddr, gcc_jit_type_get_pointer(gccType(caps[i].type)));
             locals[caps[i].name] = LocalVar{nullptr, typedAddr, caps[i].type};
@@ -560,6 +684,7 @@ struct GccBackend::Impl {
 
         for (auto& stmt : lit.body) genStatement(stmt);
         if (!blockTerminated) emitDefaultReturn();
+        gcc_jit_block_end_with_jump(initBlock, loc, bodyBlock);
 
         curFn = savedFn;
         curBlock = savedBlock;
@@ -567,17 +692,28 @@ struct GccBackend::Impl {
         curEnv = savedEnv;
         curReturnType = savedRet;
         curIsMain = savedIsMain;
+        dropScopes = std::move(savedDrops);
+        temps = std::move(savedTemps);
+        loopDropDepths = std::move(savedLoopDrops);
+        initBlock = savedInit;
         locals = std::move(savedLocals);
-        capturedInCurrentFn = std::move(savedCaptured);
 
-        unsigned long totalSlots = 1 + caps.size();
-        gcc_jit_rvalue* obj = callRtAlloc(constI64(long(totalSlots * 8)));
+        unsigned long totalSlots = 2 + caps.size();
+        gcc_jit_rvalue* obj = materialize(callRtAlloc(constI64(long(totalSlots * 8))), ptrTy);
         auto* objArr = bitcast(obj, gcc_jit_type_get_pointer(ptrTy));
         auto* codeSlot = gcc_jit_context_new_array_access(ctxt, loc, objArr, constI64(0));
         gcc_jit_rvalue* codePtr = bitcast(gcc_jit_function_get_address(fn, loc), ptrTy);
         gcc_jit_block_add_assignment(curBlock, loc, codeSlot, codePtr);
+        gcc_jit_rvalue* dropper = gcc_jit_context_null(ctxt, ptrTy);
+        if (lit.byValue) {
+            std::vector<Type> captured;
+            for (auto& cap : caps) captured.push_back(cap.type);
+            dropper = bitcast(gcc_jit_function_get_address(closureDropFunction(captured), loc), ptrTy);
+        }
+        gcc_jit_block_add_assignment(curBlock, loc, gcc_jit_context_new_array_access(ctxt, loc, objArr, constI64(1)),
+                                     dropper);
         for (size_t i = 0; i < caps.size(); i++) {
-            auto* slotN = gcc_jit_context_new_array_access(ctxt, loc, objArr, constI64(long(i + 1)));
+            auto* slotN = gcc_jit_context_new_array_access(ctxt, loc, objArr, constI64(long(i + 2)));
             gcc_jit_block_add_assignment(curBlock, loc, slotN, caps[i].addr);
         }
 
@@ -590,8 +726,10 @@ struct GccBackend::Impl {
 
     TypedValue wrapNamedFunctionAsValue(const std::string& name, const FunctionSignature& sig) {
         gcc_jit_function* fn = functionTable.at(name);
-        gcc_jit_rvalue* obj = callRtAlloc(constI64(8));
+        gcc_jit_rvalue* obj = materialize(callRtAlloc(constI64(16)), ptrTy);
         auto* objArr = bitcast(obj, gcc_jit_type_get_pointer(ptrTy));
+        gcc_jit_block_add_assignment(curBlock, loc, gcc_jit_context_new_array_access(ctxt, loc, objArr, constI64(1)),
+                                     gcc_jit_context_null(ctxt, ptrTy));
         auto* codeSlot = gcc_jit_context_new_array_access(ctxt, loc, objArr, constI64(0));
         gcc_jit_block_add_assignment(curBlock, loc, codeSlot, bitcast(gcc_jit_function_get_address(fn, loc), ptrTy));
         Type t;
@@ -1015,6 +1153,8 @@ struct GccBackend::Impl {
     }
 
     TypedValue genExpr(ast::Expression& expr) {
+        if (auto* n = std::get_if<ast::TempExpr>(&expr.node)) return genTemp(*n);
+        if (auto* n = std::get_if<ast::MoveExpr>(&expr.node)) return genMove(*n);
         if (auto* n = std::get_if<ast::ReplaceExpr>(&expr.node)) return genReplace(*n);
         if (auto* n = std::get_if<ast::SwapExpr>(&expr.node)) return genSwap(*n);
         if (auto* n = std::get_if<ast::ElementPtrExpr>(&expr.node)) return genElementPtr(*n);
@@ -1166,6 +1306,9 @@ struct GccBackend::Impl {
             auto& fields = checker.structs().at(n->structName);
             auto* structGcc = structTypes.at(n->structName);
             auto* tmp = gcc_jit_function_new_local(curFn, loc, gcc_jit_struct_as_type(structGcc), "structlit");
+            Type literalType{TypeKind::Struct};
+            literalType.structName = n->structName;
+            zeroMemory(gcc_jit_lvalue_get_address(tmp, loc), literalType);
             for (auto& [fname, fexpr] : n->fields) {
                 for (size_t i = 0; i < fields.size(); i++) {
                     if (fields[i].first != fname) continue;
@@ -1205,7 +1348,9 @@ struct GccBackend::Impl {
             for (size_t i = 0; i < argExprs.size(); i++) {
                 auto v = genExpr(argExprs[i]);
                 bool byReference = fit->second.passedByReference(i);
-                args.push_back(byReference ? v.value : coerceValue(v, fit->second.params[i].second));
+                args.push_back(byReference ? v.value
+                                           : materialize(coerceValue(v, fit->second.params[i].second),
+                                                         gccType(fit->second.params[i].second)));
             }
             auto* call = gcc_jit_context_new_call(ctxt, loc, fn, int(args.size()), args.data());
             if (fit->second.returnType.kind == TypeKind::Void) {
@@ -1298,7 +1443,9 @@ struct GccBackend::Impl {
 
         for (size_t i = 0; i < expr.args.size(); i++) {
             auto v = genExpr(expr.args[i]);
-            args.push_back(sig.passedByReference(i) ? v.value : coerceValue(v, sig.params[i].second));
+            args.push_back(sig.passedByReference(i)
+                               ? v.value
+                               : materialize(coerceValue(v, sig.params[i].second), gccType(sig.params[i].second)));
         }
         auto* call = gcc_jit_context_new_call(ctxt, loc, fn, int(args.size()), args.data());
         if (sig.returnType.kind == TypeKind::Void) {
@@ -1310,12 +1457,20 @@ struct GccBackend::Impl {
 
     void genBlock(std::vector<ast::Statement>& body) {
         auto outer = locals;
+        dropScopes.emplace_back();
         for (auto& stmt : body) genStatement(stmt);
+        if (!blockTerminated) dropScopesFrom(dropScopes.size() - 1);
+        dropScopes.pop_back();
         locals = std::move(outer);
     }
 
     void genStatement(ast::Statement& stmt) {
         if (blockTerminated) return;
+        genStatementNode(stmt);
+        flushTemps();
+    }
+
+    void genStatementNode(ast::Statement& stmt) {
         if (auto* n = std::get_if<ast::VarDeclStmt>(&stmt.node)) {
             Type declared = n->varType.empty() ? Type{TypeKind::Unknown} : checker.resolveTypeString(n->varType);
             if (n->value) {
@@ -1325,16 +1480,12 @@ struct GccBackend::Impl {
                 auto* toStore = coerceValue(val, finalType);
                 gcc_jit_block_add_assignment(curBlock, loc, accessLocal(slot), toStore);
                 locals[n->name] = slot;
+                ownSlot(slot, finalType);
             } else {
                 LocalVar slot = allocSlot(n->name, declared);
-                if (declared.kind == TypeKind::F64) {
-                    gcc_jit_block_add_assignment(curBlock, loc, accessLocal(slot),
-                                                  gcc_jit_context_new_rvalue_from_double(ctxt, doubleTy, 0.0));
-                } else if (declared.kind != TypeKind::Struct && declared.kind != TypeKind::Array) {
-                    gcc_jit_block_add_assignment(curBlock, loc, accessLocal(slot),
-                                                  gcc_jit_context_new_rvalue_from_int(ctxt, gccType(declared), 0));
-                }
+                zeroMemory(slotAddress(slot), declared);
                 locals[n->name] = slot;
+                ownSlot(slot, declared);
             }
             return;
         }
@@ -1344,13 +1495,17 @@ struct GccBackend::Impl {
             arr.elementType = std::make_shared<Type>(elem);
             arr.arraySize = n->size;
             auto* slot = gcc_jit_function_new_local(curFn, loc, gccType(arr), n->name.c_str());
-            locals[n->name] = LocalVar{slot, nullptr, arr};
+            LocalVar local{slot, nullptr, arr};
+            zeroMemory(slotAddress(local), arr);
+            locals[n->name] = local;
+            ownSlot(local, arr);
             return;
         }
         if (auto* n = std::get_if<ast::AssignmentStmt>(&stmt.node)) {
             auto& lv = locals.at(n->name);
             auto val = genExpr(n->value);
-            auto* toStore = coerceValue(val, lv.type);
+            auto* toStore = materialize(coerceValue(val, lv.type), gccType(lv.type));
+            emitDrop(slotAddress(lv), lv.type);
             gcc_jit_block_add_assignment(curBlock, loc, accessLocal(lv), toStore);
             return;
         }
@@ -1359,7 +1514,9 @@ struct GccBackend::Impl {
             auto idx = genExpr(n->index);
             auto val = genExpr(n->value);
             auto* elemLv = gcc_jit_context_new_array_access(ctxt, loc, gcc_jit_lvalue_as_rvalue(accessLocal(lv)), toI64(idx));
-            gcc_jit_block_add_assignment(curBlock, loc, elemLv, coerceValue(val, *lv.type.elementType));
+            auto* toStore = materialize(coerceValue(val, *lv.type.elementType), gccType(*lv.type.elementType));
+            emitDrop(gcc_jit_lvalue_get_address(elemLv, loc), *lv.type.elementType);
+            gcc_jit_block_add_assignment(curBlock, loc, elemLv, toStore);
             return;
         }
         if (auto* n = std::get_if<ast::PointerAssignmentStmt>(&stmt.node)) {
@@ -1367,7 +1524,9 @@ struct GccBackend::Impl {
             auto val = genExpr(n->value);
             Type pointee = target.type.pointee ? *target.type.pointee : Type{TypeKind::I64};
             auto* typed = bitcast(target.value, gcc_jit_type_get_pointer(gccType(pointee)));
-            gcc_jit_block_add_assignment(curBlock, loc, gcc_jit_rvalue_dereference(typed, loc), coerceValue(val, pointee));
+            auto* toStore = materialize(coerceValue(val, pointee), gccType(pointee));
+            emitDrop(typed, pointee);
+            gcc_jit_block_add_assignment(curBlock, loc, gcc_jit_rvalue_dereference(typed, loc), toStore);
             return;
         }
         if (auto* n = std::get_if<ast::FieldAssignmentStmt>(&stmt.node)) {
@@ -1381,13 +1540,17 @@ struct GccBackend::Impl {
             }
             auto* field = gcc_jit_struct_get_field(structTypes.at(lv.type.structName), idx);
             auto val = genExpr(n->value);
-            gcc_jit_block_add_assignment(curBlock, loc, gcc_jit_lvalue_access_field(accessLocal(lv), loc, field),
-                                          coerceValue(val, fieldType));
+            auto* toStore = materialize(coerceValue(val, fieldType), gccType(fieldType));
+            auto* target = gcc_jit_lvalue_access_field(accessLocal(lv), loc, field);
+            emitDrop(gcc_jit_lvalue_get_address(target, loc), fieldType);
+            gcc_jit_block_add_assignment(curBlock, loc, target, toStore);
             return;
         }
         if (auto* n = std::get_if<ast::IfStmt>(&stmt.node)) {
             auto cond = genExpr(n->condition);
-            auto* condVal = toCond(cond);
+            auto* test = toCond(cond);
+            auto* condVal = materialize(test, gcc_jit_rvalue_get_type(test));
+            flushTemps();
             auto* thenBB = gcc_jit_function_new_block(curFn, "then");
             gcc_jit_block* endBB = nullptr;
             auto jumpToEnd = [&]() {
@@ -1421,14 +1584,19 @@ struct GccBackend::Impl {
             switchBlock(condBB);
             if (n->condition) {
                 auto cond = genExpr(*n->condition);
-                endWithConditional(toCond(cond), bodyBB, endBB);
+                auto* test = toCond(cond);
+                auto* condVal = materialize(test, gcc_jit_rvalue_get_type(test));
+                flushTemps();
+                endWithConditional(condVal, bodyBB, endBB);
             } else {
                 endWithJump(bodyBB);
             }
 
             switchBlock(bodyBB);
             loopStack.push_back({condBB, endBB});
+            loopDropDepths.push_back(dropScopes.size());
             genBlock(n->body);
+            loopDropDepths.pop_back();
             loopStack.pop_back();
             endWithJump(condBB);
 
@@ -1436,23 +1604,28 @@ struct GccBackend::Impl {
             return;
         }
         if (std::get_if<ast::BreakStmt>(&stmt.node)) {
+            dropScopesFrom(loopDropDepths.back());
             endWithJump(loopStack.back().second);
             return;
         }
         if (std::get_if<ast::ContinueStmt>(&stmt.node)) {
+            dropScopesFrom(loopDropDepths.back());
             endWithJump(loopStack.back().first);
             return;
         }
         if (auto* n = std::get_if<ast::ReturnStmt>(&stmt.node)) {
             if (n->value) {
                 auto val = genExpr(*n->value);
-                auto* toRet = coerceValue(val, curReturnType);
+                auto* toRet = materialize(coerceValue(val, curReturnType), gccType(curReturnType));
+                flushTemps();
+                dropScopesFrom(0);
                 if (curIsMain) {
                     endWithReturn(materialize(gcc_jit_context_new_cast(ctxt, loc, toRet, i32Ty), i32Ty));
                 } else {
                     endWithReturn(toRet);
                 }
             } else {
+                dropScopesFrom(0);
                 if (curIsMain) endWithReturn(gcc_jit_context_new_rvalue_from_int(ctxt, i32Ty, 0));
                 else endWithVoidReturn();
             }

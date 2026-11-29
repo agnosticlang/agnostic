@@ -44,6 +44,7 @@ expect_limited_run() {
     path=$2
     expected_stdout=$3
     backend=${4:-llvm}
+    limit_kb=${5:-262144}
     out="$WORK_DIR/${name}_limited_${backend}"
 
     if ! "$AGNOSTIC" "$path" --backend="$backend" --output="$out" >/dev/null 2>&1; then
@@ -52,7 +53,7 @@ expect_limited_run() {
         return
     fi
 
-    actual_stdout="$(ulimit -v 262144; "$out")"
+    actual_stdout="$(ulimit -v "$limit_kb"; "$out")"
     if [ "$actual_stdout" != "$expected_stdout" ]; then
         echo "FAIL: $name (limited, $backend) stdout mismatch"
         echo "  expected: $expected_stdout"
@@ -307,6 +308,10 @@ expect_limited_run string_ownership "scripts/testdata/string_ownership_test.agn"
     "$(printf 'hello, own / hello, own\nitem-42\nfilled-3\n8\nabc\n42\nseen-21\n25000000')"
 expect_limited_run string_ownership "scripts/testdata/string_ownership_test.agn" \
     "$(printf 'hello, own / hello, own\nitem-42\nfilled-3\n8\nabc\n42\nseen-21\n25000000')" gcc
+for backend in llvm gcc; do
+    expect_limited_run drop "scripts/testdata/drop_test.agn" "$(printf '0\n73878\n\n3')" "$backend" 8192
+done
+expect_windows_run drop "scripts/testdata/drop_test.agn" "$(printf '0\n73878\n\n3')"
 
 expect_windows_run closures "examples/closures.agn" "$(printf '1\n2\n3\n42')"
 expect_windows_run structs "examples/structs.agn" "$(printf '25\n4\n5\n10')"

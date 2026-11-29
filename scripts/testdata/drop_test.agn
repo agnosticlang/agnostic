@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+import "string"
+import "os"
+
+struct Named {
+    name string
+    id int
+}
+
+struct Pair {
+    a Named
+    b Named
+}
+
+struct Holder {
+    run func() -> int
+}
+
+func big(n int) -> string {
+    var s string = "x"
+    var i int = 0
+    for i < 12 {
+        s = s ++ s
+        i = i + 1
+    }
+    return s ++ "$(n)"
+}
+
+func size(s string) -> int {
+    return string.len(s)
+}
+
+func sink(s own string) {}
+
+func pass(s own string) -> string {
+    return s
+}
+
+func make(n int) -> Named {
+    return Named{name: big(n), id: n}
+}
+
+func (p own Named) release() -> int {
+    return string.len(p.name)
+}
+
+func (p mut Named) rename(n int) {
+    p.name = big(n)
+}
+
+func reset(s mut string) {
+    s = big(0)
+}
+
+func early(n int) -> int {
+    var a string = big(n)
+    if n % 2 == 0 {
+        var b string = big(n)
+        return size(b ++ a)
+    }
+    return size(a)
+}
+
+func earlyString(n int) -> string {
+    var a string = big(n)
+    var b string = big(n)
+    if n % 2 == 0 {
+        return a
+    }
+    return b ++ a
+}
+
+func loops(n int) -> int {
+    var total int = 0
+    var i int = 0
+    for i < 4 {
+        var t string = big(i)
+        i = i + 1
+        if i == 1 {
+            continue
+        }
+        if i == 3 {
+            break
+        }
+        total = total + size(t)
+    }
+    return total
+}
+
+func maybe(n int) -> int {
+    var s string = big(n)
+    if n % 3 == 0 {
+        sink(own s)
+    }
+    return n
+}
+
+func counter() -> func() -> int {
+    var text string = big(1)
+    var count int = 0
+    return func() -> int {
+        count = count + 1
+        text = text ++ "!"
+        return size(text) + count
+    }
+}
+
+func call(f func() -> int) -> int {
+    return f()
+}
+
+func four() -> int {
+    return 4
+}
+
+func elements(n int) -> int {
+    var names [4]string
+    names[0] = big(n)
+    names[1] = big(n)
+    names[0] = big(n + 1)
+    var pairs [2]Named
+    pairs[1] = make(n)
+    pairs[1] = make(n)
+    return size(names[0])
+}
+
+func overwrite(s mut []string, n int) {
+    s[0] = big(n)
+}
+
+func once(n int) -> int {
+    var total int = 0
+    total = total + size(big(n))
+    total = total + size(pass(big(n)))
+    var kept string = pass(big(n))
+    kept = kept
+    kept = pass(own kept)
+    total = total + size(kept)
+    var copy string = clone(kept)
+    var p Named = make(n)
+    var q Named = clone(p)
+    var old string = replace(mut p.name, big(n))
+    var other string = big(n)
+    swap(mut other, mut old)
+    p.rename(n)
+    reset(mut p.name)
+    var pair Pair = Pair{a: make(n), b: make(n)}
+    pair.a = make(n)
+    total = total + p.release() + q.release()
+    big(n)
+    make(n)
+    counter()
+    if size(big(n)) > 10 && size(big(n) ++ "y") > 10 {
+        total = total + early(n) + size(earlyString(n)) + loops(n) + maybe(n)
+    }
+    var i int = 0
+    for size(big(n)) > 10 && i < 2 {
+        i = i + 1
+    }
+    var next func() -> int = counter()
+    total = total + next() + next() + call(next)
+    var holder Holder = Holder{run: counter()}
+    total = total + holder.run()
+    next = counter()
+    next = four
+    total = total + next() + call(four)
+    var captured string = big(n)
+    total = total + call(func() -> int {
+        captured = captured ++ "?"
+        return size(captured)
+    })
+    var owned func() -> int = func() -> int {
+        return size(captured)
+    }
+    total = total + owned()
+    var line string = "$(big(n)):$(n)"
+    total = total + size(line) + elements(n)
+    var lines [2]string
+    overwrite(mut lines[:], n)
+    overwrite(mut lines[:], n)
+    var zero Named
+    zero.name = big(n)
+    var partial Named = Named{id: 1}
+    partial.name = "static"
+    partial.name = big(n)
+    var literal string = "static"
+    sink(own literal)
+    var first string = os.Arg(0)
+    var upper string = string.toUpper(big(n))
+    var cut string = string.substr(upper, 0, 100)
+    unsafe {
+        var raw *u8 = cut as *u8
+        var back string = raw as string
+        total = total + size(back)
+    }
+    match n % 2 {
+        0 {
+            var m string = big(n)
+            total = total + size(m)
+        }
+        else {
+            total = total + size(big(n))
+        }
+    }
+    return total
+}
+
+func main() {
+    var i int = 0
+    var total int = 0
+    for i < 2000 {
+        total = total + once(7)
+        total = total - once(7)
+        i = i + 1
+    }
+    stdio.Println(total)
+    stdio.Println(once(6))
+    stdio.PrintlnStr(os.Arg(5))
+    stdio.Println(size(string.substr(earlyString(2), 0, 3)))
+}

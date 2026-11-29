@@ -476,8 +476,10 @@ void TypeChecker::checkArgumentMode(ast::Expression& arg, ast::ParamMode mode, c
         addError(what + " is 'mut', its type must be exactly " + paramType.toString() + ", got " + type.toString());
     }
     if (!paramType.isSlice()) {
-        ast::Expression address{ast::AddressOfExpr{std::make_unique<ast::Expression>(std::move(arg))}};
+        ast::Expression address{ast::AddressOfExpr{std::make_unique<ast::Expression>(std::move(arg)), true}};
         arg = std::move(address);
+    } else if (auto* slice = std::get_if<ast::MakeSliceExpr>(&arg.node)) {
+        slice->exclusive = true;
     }
 }
 
@@ -1278,16 +1280,42 @@ Type TypeChecker::checkFunctionLiteral(ast::FunctionLiteralExpr& lit) {
     return fnType;
 }
 
+bool TypeChecker::createsOwnedValue(const ast::Expression& expr) {
+    if (auto* ident = std::get_if<ast::IdentifierExpr>(&expr.node)) {
+        return !lookupVar(ident->name) && functions_.count(ident->name);
+    }
+    return std::get_if<ast::CallExpr>(&expr.node) || std::get_if<ast::MethodCallExpr>(&expr.node) ||
+           std::get_if<ast::BinaryExpr>(&expr.node) || std::get_if<ast::TemplateStringExpr>(&expr.node) ||
+           std::get_if<ast::FunctionLiteralExpr>(&expr.node) || std::get_if<ast::StructLiteralExpr>(&expr.node) ||
+           std::get_if<ast::ReplaceExpr>(&expr.node);
+}
+
 Type TypeChecker::checkExpression(ast::Expression& expr) {
+    if (auto* temp = std::get_if<ast::TempExpr>(&expr.node)) return checkExpressionNode(*temp->operand);
+    Type type = checkExpressionNode(expr);
+    if (!isCopyType(type) && createsOwnedValue(expr)) {
+        auto inner = std::make_unique<ast::Expression>(std::move(expr));
+        expr = ast::Expression{ast::TempExpr{std::move(inner)}};
+    }
+    return type;
+}
+
+Type TypeChecker::checkExpressionNode(ast::Expression& expr) {
     if (std::get_if<ast::NumberExpr>(&expr.node)) return Type{TypeKind::I64};
     if (std::get_if<ast::FloatExpr>(&expr.node)) return Type{TypeKind::F64};
     if (std::get_if<ast::BoolExpr>(&expr.node)) return Type{TypeKind::Bool};
     if (std::get_if<ast::StringExpr>(&expr.node)) return Type{TypeKind::String};
 
     if (auto* n = std::get_if<ast::TemplateStringExpr>(&expr.node)) {
+        std::vector<const ast::Expression*> operands;
+        std::vector<Type> types;
         for (auto& part : n->parts) {
-            if (auto* e = std::get_if<ast::TemplateExprPart>(&part)) checkExpression(*e->expr);
+            if (auto* e = std::get_if<ast::TemplateExprPart>(&part)) {
+                types.push_back(checkExpression(*e->expr));
+                operands.push_back(e->expr.get());
+            }
         }
+        checkOperandAccess(operands, types);
         return Type{TypeKind::String};
     }
 
@@ -1332,6 +1360,7 @@ Type TypeChecker::checkExpression(ast::Expression& expr) {
     if (auto* n = std::get_if<ast::BinaryExpr>(&expr.node)) {
         Type l = checkExpression(*n->left);
         Type r = checkExpression(*n->right);
+        if (!isCopyType(l) || !isCopyType(r)) checkOperandAccess({n->left.get(), n->right.get()}, {l, r});
         switch (n->op) {
             case ast::BinaryOp::Add: case ast::BinaryOp::Sub: case ast::BinaryOp::Mul: case ast::BinaryOp::Div:
                 if (!l.isNumeric()) addError("left operand must be numeric, got " + l.toString());
@@ -1579,6 +1608,7 @@ Type TypeChecker::checkExpression(ast::Expression& expr) {
             accesses.push_back(CallAccess{&n->args[i], "", sig.mode(i), sig.params[i].second});
         }
         checkExclusivity(accesses);
+        if (isMethod && sig.receiverMode != ast::ParamMode::Read) n->exclusiveReceiver = true;
         if (isMethod && sig.receiverMode == ast::ParamMode::Own) {
             ast::Expression receiver{ast::IdentifierExpr{receiverName}};
             consume(receiver, *localType);
@@ -1622,6 +1652,11 @@ Type TypeChecker::checkExpression(ast::Expression& expr) {
         Type to = resolveDeclaredType(n->targetType, "in cast");
         if (!from.canCastTo(to)) {
             addError("cannot cast " + from.toString() + " to " + to.toString() + conversionHint(from, to));
+        }
+        if (from == to) {
+            ast::Expression operand = std::move(*n->operand);
+            expr = std::move(operand);
+            return to;
         }
         bool fromRaw = from.kind == TypeKind::Ptr && to.kind == TypeKind::String;
         bool toRaw = to.kind == TypeKind::Ptr && !from.canAssignTo(to);
