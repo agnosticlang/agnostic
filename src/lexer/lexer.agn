@@ -27,15 +27,35 @@ func isAlnum(c int) bool {
     return isDigit(c) || isAlpha(c)
 }
 
+func blockCommentEnd(source string, pos int) int {
+    var n int = string.len(source)
+    if pos + 1 >= n || byteAt(source, pos) != 47 || byteAt(source, pos + 1) != 42 {
+        return pos
+    }
+    var end int = pos + 2
+    for end + 1 < n {
+        if byteAt(source, end) == 42 && byteAt(source, end + 1) == 47 {
+            return end + 2
+        }
+        end = end + 1
+    }
+    return pos
+}
+
 pub fn LexSkip(source string, pos0 int) int {
     var n int = string.len(source)
     var pos int = pos0
     for pos < n {
         var c int = byteAt(source, pos)
-        if c != 32 && c != 9 && c != 13 {
+        if c == 32 || c == 9 || c == 13 {
+            pos = pos + 1
+            continue
+        }
+        var end int = blockCommentEnd(source, pos)
+        if end == pos {
             break
         }
-        pos = pos + 1
+        pos = end
     }
     if pos + 1 < n {
         var c0 int = byteAt(source, pos)
@@ -120,8 +140,62 @@ func readWord(source string, pos int) TokenInfo {
     return TokenInfo{kind: 13, end: end, number: 0, floatValue: 0.0, text: text}
 }
 
+func digitValue(c int) int {
+    if isDigit(c) {
+        return c - 48
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87
+    }
+    if c >= 65 && c <= 70 {
+        return c - 55
+    }
+    return 99
+}
+
+func failedNumber(kind int, end int) TokenInfo {
+    return TokenInfo{kind: kind, end: end, number: 0, floatValue: 0.0, text: ""}
+}
+
+func readInteger(source string, pos int, base int) TokenInfo {
+    var n int = string.len(source)
+    var end int = pos
+    var value int = 0
+    var tooLarge bool = false
+    var digits int = 0
+    for end < n && isAlnum(byteAt(source, end)) {
+        var digit int = digitValue(byteAt(source, end))
+        if digit >= base {
+            return failedNumber(-3, end)
+        }
+        if value > (9223372036854775807 - digit) / base {
+            tooLarge = true
+        } else {
+            value = value * base + digit
+        }
+        digits = digits + 1
+        end = end + 1
+    }
+    if digits == 0 {
+        return failedNumber(-3, end)
+    }
+    if tooLarge {
+        return failedNumber(-2, end)
+    }
+    return TokenInfo{kind: 14, end: end, number: value, floatValue: 0.0, text: ""}
+}
+
 func readNumberOrFloat(source string, pos int) TokenInfo {
     var n int = string.len(source)
+    if pos + 1 < n && byteAt(source, pos) == 48 {
+        var marker int = byteAt(source, pos + 1)
+        if marker == 120 || marker == 88 {
+            return readInteger(source, pos + 2, 16)
+        }
+        if marker == 98 || marker == 66 {
+            return readInteger(source, pos + 2, 2)
+        }
+    }
     var end int = pos
     for end < n && isDigit(byteAt(source, end)) {
         end = end + 1
@@ -134,8 +208,7 @@ func readNumberOrFloat(source string, pos int) TokenInfo {
         var ftext string = string.substr(source, pos, fend - pos)
         return TokenInfo{kind: 15, end: fend, number: 0, floatValue: FloatFromText(ftext), text: ""}
     }
-    var itext string = string.substr(source, pos, end - pos)
-    return TokenInfo{kind: 14, end: end, number: IntFromText(itext), floatValue: 0.0, text: ""}
+    return readInteger(source, pos, 10)
 }
 
 pub fn IntFromText(text string) int {

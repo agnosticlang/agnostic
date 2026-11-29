@@ -4,7 +4,15 @@
 #include "lexer/lexer.hpp"
 #include "misc/diagnostic.hpp"
 
+#include <cstring>
+
 namespace agn::lexer {
+
+namespace {
+
+constexpr size_t kMaxLiteral = 65535;
+
+}
 
 using agn::misc::CompileError;
 using agn::misc::ErrorKind;
@@ -40,21 +48,42 @@ std::vector<Token> Lexer::tokenize() {
         }
     };
 
+    auto fail = [&](const std::string& message) {
+        CompileError err(ErrorKind::Lexer, message, file_, line, column);
+        err.withSourceLine(agn::misc::extractSourceLine(input_, line));
+        throw err;
+    };
+
     for (;;) {
         advanceTo(static_cast<size_t>(LexSkip(src, static_cast<long>(pos))));
 
         size_t startLine = line;
         size_t startColumn = column;
+        if (pos < input_.size() && input_[pos] == '"') {
+            size_t at = pos + 1;
+            while (at < input_.size() && input_[at] != '"') {
+                if (input_[at] == '\\' && at + 1 < input_.size()) {
+                    char escape = input_[at + 1];
+                    if (!std::strchr("ntr\\\"'", escape)) fail(std::string("unknown escape '\\") + escape + "' in a string");
+                    at++;
+                }
+                at++;
+            }
+            if (at >= input_.size()) fail("this string is never closed");
+            if (at - pos > kMaxLiteral) fail("string literal is longer than 65535 bytes");
+        }
+
         long kind = LexKind(src, static_cast<long>(pos));
         long end = LexEnd(src, static_cast<long>(pos));
 
+        if (input_.compare(pos, 2, "/*") == 0) fail("this comment is never closed");
+        if (kind == -2) fail("integer literal is too large, the maximum is 9223372036854775807");
+        if (kind == -3) fail("invalid number");
         if (kind < 0) {
             char ch = pos < input_.size() ? input_[pos] : '\0';
-            CompileError err(ErrorKind::Lexer, std::string("unexpected character: '") + ch + "'", file_, line, column);
-            err.withSourceLine(agn::misc::extractSourceLine(input_, line));
-            throw err;
+            if (ch == '\'') fail("character literals are not supported, use the character code, e.g. 97 for 'a'");
+            fail(std::string("unexpected character: '") + ch + "'");
         }
-
         Token t;
         t.kind = static_cast<TokenKind>(kind);
         t.line = startLine;
