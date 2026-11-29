@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package geo
+
+struct Point {
+    x int
+    y int
+}
+
+struct Box<T> {
+    value T
+}
+
+pub func (p Point) Sum() int {
+    return p.x + p.y
+}
+
+pub func Make(x int, y int) Point {
+    return Point{x: x, y: y}
+}

@@ -230,6 +230,9 @@ expect_gcc_run long_strings "scripts/testdata/long_strings_test.agn" \
 expect_gcc_run numeric_conversions "scripts/testdata/numeric_conversions_test.agn" \
     "$(printf '%s\n' -100 200 200 -73 -200 203.000000 100.000000 4 8 4 127 true)"
 
+expect_llvm_run module_structs "scripts/testdata/modules/module_structs_test.agn" "5"
+expect_gcc_run module_structs "scripts/testdata/modules/module_structs_test.agn" "5"
+
 expect_freebsd_compile closures "examples/closures.agn"
 expect_freebsd_compile structs "examples/structs.agn"
 expect_freebsd_compile comptime_platform "examples/comptime_platform.agn"
@@ -359,6 +362,7 @@ expect_reject generic_type_arg "scripts/testdata/reject/generic_type_arg.agn" "a
 expect_reject generic_value_arg "scripts/testdata/reject/generic_value_arg.agn" "argument 0 of 'scale' must be a compile-time constant"
 expect_reject generic_arity "scripts/testdata/reject/generic_arity.agn" "'Box' expects 1 type argument(s), got 2 (in main)"
 expect_reject generic_recursive "scripts/testdata/reject/generic_recursive.agn" "recursive generic instantiation of 'Node' (in Node)"
+expect_reject import_cycle "scripts/testdata/reject/import_cycle.agn" "import cycle: cycle_a -> cycle_b -> cycle_a"
 expect_reject recursive_struct "scripts/testdata/reject/recursive_struct.agn" "struct 'A' contains itself by value"
 expect_reject duplicate_struct "scripts/testdata/reject/duplicate_struct.agn" "struct 'P' declared more than once"
 

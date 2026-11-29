@@ -9,6 +9,7 @@
 #include "parser/typechecker.hpp"
 #include "misc/diagnostic.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -77,14 +78,33 @@ fs::path executableDir(const char* argv0) {
     return self.parent_path();
 }
 
-void loadModules(agn::ast::Program& program, const fs::path& sourceDir, const fs::path& exeDir,
-                  std::set<std::string>& loaded) {
+struct ModuleLoader {
+    fs::path sourceDir;
+    fs::path exeDir;
+    std::set<std::string> loaded;
+    std::vector<std::string> chain;
+    std::vector<agn::ast::StructDecl> structs;
+};
+
+void reportImportCycle(const std::vector<std::string>& chain, const std::string& repeated) {
+    std::cerr << "error: import cycle: ";
+    for (auto it = std::find(chain.begin(), chain.end(), repeated); it != chain.end(); ++it) {
+        std::cerr << *it << " -> ";
+    }
+    std::cerr << repeated << "\n";
+}
+
+void loadModules(agn::ast::Program& program, ModuleLoader& loader) {
     auto imports = program.imports;
     for (auto& imp : imports) {
-        if (loaded.count(imp.path)) continue;
-        loaded.insert(imp.path);
+        if (std::find(loader.chain.begin(), loader.chain.end(), imp.path) != loader.chain.end()) {
+            reportImportCycle(loader.chain, imp.path);
+            std::exit(1);
+        }
+        if (loader.loaded.count(imp.path)) continue;
+        loader.loaded.insert(imp.path);
 
-        fs::path file = findModuleFile(imp.path, sourceDir, exeDir);
+        fs::path file = findModuleFile(imp.path, loader.sourceDir, loader.exeDir);
         if (file.empty()) {
             std::cerr << "error: could not find module '" << imp.path << "'\n";
             std::exit(1);
@@ -92,7 +112,10 @@ void loadModules(agn::ast::Program& program, const fs::path& sourceDir, const fs
 
         auto modSource = readFile(file.string());
         auto modProgram = parseSource(modSource, file.string());
-        loadModules(modProgram, sourceDir, exeDir, loaded);
+        loader.chain.push_back(imp.path);
+        loadModules(modProgram, loader);
+        loader.chain.pop_back();
+        for (auto& s : modProgram.structs) loader.structs.push_back(std::move(s));
 
         for (auto& [name, sub] : modProgram.modules) program.modules[name] = std::move(sub);
 
@@ -202,10 +225,10 @@ int main(int argc, char** argv) {
             return 1;
         }
         auto resultProgram = parseSource(readFile(resultFile.string()), resultFile.string());
-        for (auto& s : resultProgram.structs) program.structs.push_back(std::move(s));
-
-        std::set<std::string> loaded;
-        loadModules(program, sourceDir, exeDir, loaded);
+        ModuleLoader loader{sourceDir, exeDir, {}, {}, std::move(resultProgram.structs)};
+        loadModules(program, loader);
+        for (auto& s : program.structs) loader.structs.push_back(std::move(s));
+        program.structs = std::move(loader.structs);
     } catch (const agn::misc::CompileError& err) {
         err.display();
         return 1;

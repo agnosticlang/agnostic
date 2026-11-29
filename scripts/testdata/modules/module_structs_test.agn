@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+import "stdio"
+import "geo"
+struct Line {
+    a Point
+}
+func main() {
+    var l Line = Line{a: geo.Make(2, 3)}
+    var p Point = l.a
+    var b Box<int> = Box<int>{value: p.Sum()}
+    stdio.Println(b.value)
+}

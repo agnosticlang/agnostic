@@ -381,13 +381,13 @@ std::vector<std::string> TypeChecker::fieldNames(const std::string& structName) 
     return names;
 }
 
-static std::string functionKey(const ast::Function& f) {
-    return f.receiver ? (f.receiver->type + "." + f.name) : f.name;
-}
-
 bool TypeChecker::checkProgram(ast::Program& program) {
     program_ = &program;
-    for (auto& s : program.structs) structs_[s.name] = {};
+    for (auto& s : program.structs) {
+        if (!structs_.emplace(s.name, std::vector<std::pair<std::string, Type>>{}).second) {
+            addError("struct '" + s.name + "' declared more than once");
+        }
+    }
     for (auto& s : program.structs) registerStruct(s);
     for (auto& s : program.structs) {
         std::unordered_set<std::string> visited;
@@ -399,18 +399,18 @@ bool TypeChecker::checkProgram(ast::Program& program) {
     }
     if (!errors_.empty()) return false;
 
-    for (auto& f : program.functions) registerFunctionSignature(functionKey(f), f);
+    for (auto& f : program.functions) registerFunctionSignature(ast::functionKey(f, ""), f);
     for (auto& [modName, mod] : program.modules) {
         moduleNames_.push_back(modName);
         for (auto& f : mod.functions) {
-            if (f.isExported) registerFunctionSignature(modName + "." + f.name, f);
+            if (f.isExported) registerFunctionSignature(ast::functionKey(f, modName), f);
         }
     }
 
-    for (auto& f : program.functions) checkFunctionBody(f, functionKey(f));
+    for (auto& f : program.functions) checkFunctionBody(f, ast::functionKey(f, ""));
     for (auto& [modName, mod] : program.modules) {
         for (auto& f : mod.functions) {
-            if (f.isExported) checkFunctionBody(f, modName + "." + f.name, modName);
+            if (f.isExported) checkFunctionBody(f, ast::functionKey(f, modName), modName);
         }
     }
 

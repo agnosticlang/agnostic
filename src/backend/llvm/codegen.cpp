@@ -213,10 +213,6 @@ struct Codegen::Impl {
         return gv;
     }
 
-    static std::string funcKey(const ast::Function& f) {
-        return f.receiver ? (f.receiver->type + "." + f.name) : f.name;
-    }
-
     static std::string mangleName(const std::string& key) {
         std::string out = "agn_" + key;
         for (auto& c : out) if (c == '.') c = '_';
@@ -232,7 +228,7 @@ struct Codegen::Impl {
 
     void declareFunctions(ast::Program& program) {
         for (auto& f : program.functions) {
-            std::string key = funcKey(f);
+            std::string key = ast::functionKey(f, "");
             auto& sig = checker.functions().at(key);
             if (f.name == "main" && !f.receiver) {
                 auto* fnType = llvm::FunctionType::get(i32Ty, {}, false);
@@ -248,7 +244,7 @@ struct Codegen::Impl {
             if (modName == "stdio" || modName == "os") continue;
             for (auto& f : module.functions) {
                 if (!f.isExported) continue;
-                std::string key = modName + "." + f.name;
+                std::string key = ast::functionKey(f, modName);
                 auto& sig = checker.functions().at(key);
                 auto* fnType = fnTypeFor(sig, true);
                 functionTable[key] =
@@ -270,7 +266,7 @@ struct Codegen::Impl {
     void emitExportWrappers(ast::Program& program) {
         for (auto& f : program.functions) {
             if (f.receiver || f.name == "main" || !f.isExported) continue;
-            std::string key = funcKey(f);
+            std::string key = ast::functionKey(f, "");
             auto& sig = checker.functions().at(key);
             llvm::Function* inner = functionTable.at(key);
 
@@ -460,7 +456,7 @@ struct Codegen::Impl {
     }
 
     void defineFunction(ast::Function& f, const std::string& modulePrefix) {
-        std::string key = modulePrefix.empty() ? funcKey(f) : modulePrefix + "." + f.name;
+        std::string key = ast::functionKey(f, modulePrefix);
         llvm::Function* fn = functionTable.at(key);
         bool isMain = (f.name == "main" && !f.receiver && modulePrefix.empty());
         auto& sig = checker.functions().at(key);

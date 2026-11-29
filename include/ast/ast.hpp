@@ -193,6 +193,11 @@ struct Function {
     size_t column = 0;
 };
 
+inline std::string functionKey(const Function& f, const std::string& modulePrefix) {
+    if (f.receiver) return f.receiver->type + "." + f.name;
+    return modulePrefix.empty() ? f.name : modulePrefix + "." + f.name;
+}
+
 struct StructDecl {
     std::string name;
     std::vector<std::string> typeParams;
