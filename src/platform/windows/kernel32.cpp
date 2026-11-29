@@ -21,6 +21,9 @@ __declspec(dllimport) int MultiByteToWideChar(uint32_t codePage, uint32_t flags,
 __declspec(dllimport) int WideCharToMultiByte(uint32_t codePage, uint32_t flags, const wchar_t* src, int srcLen,
                                               char* dst, int dstLen, const char* defaultChar, int* usedDefault);
 
+__declspec(dllimport) void* SetUnhandledExceptionFilter(int32_t (*filter)(uint32_t** exception));
+__declspec(dllimport) int SetThreadStackGuarantee(uint32_t* size);
+
 int _fltused = 0;
 
 int main();
@@ -154,9 +157,29 @@ void parseCommandLine() {
     argcValue = argc;
 }
 
+int32_t reportFault(uint32_t** exception) {
+    constexpr uint32_t kAccessViolation = 0xC0000005;
+    constexpr uint32_t kStackOverflow = 0xC00000FD;
+    uint32_t code = *exception[0];
+    if (code == kStackOverflow) {
+        constexpr char message[] = "fatal error: stack overflow (is a recursion too deep?)\n";
+        agn::platform::writeFd(2, message, sizeof(message) - 1);
+        agn::platform::exitProcess(2);
+    }
+    if (code == kAccessViolation) {
+        constexpr char message[] = "fatal error: invalid memory access\n";
+        agn::platform::writeFd(2, message, sizeof(message) - 1);
+        agn::platform::exitProcess(2);
+    }
+    return 0;
+}
+
 } // namespace
 
 extern "C" [[noreturn]] void agn_start() {
+    uint32_t guarantee = 65536;
+    SetThreadStackGuarantee(&guarantee);
+    SetUnhandledExceptionFilter(reportFault);
     parseCommandLine();
     agn::platform::exitProcess(main());
 }

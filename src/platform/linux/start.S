@@ -10,6 +10,7 @@ _start:
     lea 8(%r12), %rsi
     mov %rdi, agn_argc(%rip)
     mov %rsi, agn_argv(%rip)
+    call agn_install_fault_handler
     call main
     mov %eax, %edi
     mov $231, %eax

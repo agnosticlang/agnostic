@@ -10,6 +10,8 @@ EXPORTS
     GetStdHandle
     MultiByteToWideChar
     ReadFile
+    SetThreadStackGuarantee
+    SetUnhandledExceptionFilter
     VirtualAlloc
     VirtualFree
     WideCharToMultiByte
