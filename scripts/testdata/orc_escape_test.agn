@@ -79,11 +79,10 @@ func main() {
     stdio.PrintlnStr(append("c"))
 
     var seen string = ""
-    var record func(int) -> int = func(x int) -> int {
+    stdio.Println(apply(func(x int) -> int {
         seen = "seen-$(x)"
         return x * 2
-    }
-    stdio.Println(apply(record, 21))
+    }, 21))
     stdio.PrintlnStr(seen)
 
     var total int = 0

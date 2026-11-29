@@ -35,7 +35,25 @@ void TypeChecker::reviveVar(const std::string& name) {
     if (auto var = findVar(name)) flow_.moved.erase(var->id);
 }
 
-void TypeChecker::consume(const ast::Expression& expr, const Type& type) {
+void TypeChecker::captureByValue(ast::FunctionLiteralExpr& lit) {
+    lit.byValue = true;
+    for (auto& name : lit.capturedVars) {
+        auto type = lookupVar(name);
+        if (!type) continue;
+        if (type->isSlice()) {
+            addError("a closure that is stored or returned cannot capture slice '" + name + "'");
+            continue;
+        }
+        ast::Expression captured{ast::IdentifierExpr{name}};
+        consume(captured, *type);
+    }
+}
+
+void TypeChecker::consume(ast::Expression& expr, const Type& type) {
+    if (auto* literal = std::get_if<ast::FunctionLiteralExpr>(&expr.node)) {
+        captureByValue(*literal);
+        return;
+    }
     if (isCopyType(type)) return;
     if (auto* ident = std::get_if<ast::IdentifierExpr>(&expr.node)) {
         auto var = findVar(ident->name);

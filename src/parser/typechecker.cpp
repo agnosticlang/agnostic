@@ -1545,7 +1545,8 @@ Type TypeChecker::checkExpression(ast::Expression& expr) {
         }
         checkExclusivity(accesses);
         if (isMethod && sig.receiverMode == ast::ParamMode::Own) {
-            consume(ast::Expression{ast::IdentifierExpr{receiverName}}, *localType);
+            ast::Expression receiver{ast::IdentifierExpr{receiverName}};
+            consume(receiver, *localType);
         }
         return sig.returnType;
     }

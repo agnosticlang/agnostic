@@ -149,7 +149,8 @@ private:
     std::optional<VarRef> findVar(const std::string& name) const;
     void useVar(const std::string& name);
     void reviveVar(const std::string& name);
-    void consume(const ast::Expression& expr, const Type& type);
+    void consume(ast::Expression& expr, const Type& type);
+    void captureByValue(ast::FunctionLiteralExpr& lit);
     static FlowState mergeBranches(const std::vector<FlowState>& branches, const FlowState& before);
     void jumpOutOfLoop(bool isBreak);
     void checkLoop(ast::ForStmt& loop);

@@ -113,6 +113,7 @@ struct FunctionLiteralExpr {
     std::string returnType;
     std::vector<Statement> body;
     std::vector<std::string> capturedVars;
+    bool byValue = false;
 };
 
 struct StructLiteralExpr {

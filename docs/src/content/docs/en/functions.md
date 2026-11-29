@@ -25,7 +25,19 @@ var writer func(i64, i64, i64) -> i64 = linuxWrite
 
 ## Closures
 
-A function literal captures the variables it references from its enclosing scope, by reference:
+A function literal captures the variables it references from its enclosing scope. How it captures them depends on where it is written.
+
+A literal written directly as an argument to a parameter without `own` is borrowed by the call. It captures by reference and can change the captured variables:
+
+```agn
+var count int = 0
+call(func() {
+    count = count + 1
+})
+stdio.Println(count)       // 1
+```
+
+A literal that is stored in a variable, field, or element, returned, or passed to an `own` parameter owns what it captures. Copied types are copied into the closure, and moved types are moved into it. Changes made inside the closure stay in the closure and persist between calls:
 
 ```agn
 func makeCounter() func() -> i64 {
@@ -45,7 +57,9 @@ func main() {
 }
 ```
 
-`count` outlives `makeCounter`'s own call frame because it escapes into the returned closure; the compiler detects this and heap-allocates any local that is captured by an escaping closure literal instead of putting it on the stack.
+An owning closure cannot capture a slice, or a parameter of a moved type that the function does not own.
+
+A function parameter without `own`, `f func(i64) -> i64`, is valid only during the call. It can be called and passed to another such parameter, but not stored or returned.
 
 ## Calling a function value
 

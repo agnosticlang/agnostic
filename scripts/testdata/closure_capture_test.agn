@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+struct Holder {
+    run func() -> int
+}
+
+func call(f func() -> int) -> int {
+    return f()
+}
+
+func keep(f own func() -> int) -> int {
+    return f() + f()
+}
+
+func make(base int) -> func() -> int {
+    var n int = base
+    var next func() -> int = func() -> int {
+        n = n + 1
+        return n
+    }
+    n = 100
+    stdio.Println(n)
+    return next
+}
+
+func pass(f func() -> int) -> int {
+    return call(f)
+}
+
+func main() {
+    var next func() -> int = make(1)
+    stdio.Println(next())
+    stdio.Println(next())
+
+    var count int = 0
+    stdio.Println(call(func() -> int {
+        count = count + 5
+        return count
+    }))
+    stdio.Println(count)
+
+    stdio.Println(keep(func() -> int {
+        count = count + 1
+        return count
+    }))
+    stdio.Println(count)
+
+    var text string = "owned"
+    var h Holder = Holder{run: func() -> int {
+        stdio.PrintlnStr(text)
+        return 7
+    }}
+    stdio.Println(h.run())
+    stdio.Println(pass(next))
+}

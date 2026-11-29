@@ -258,6 +258,8 @@ expect_llvm_run moves "scripts/testdata/moves_test.agn" "$(printf 'z\nxy\nxy\nxy
 expect_gcc_run moves "scripts/testdata/moves_test.agn" "$(printf 'z\nxy\nxy\nxy\nann\nbob\nann\nRL\n21\n27\nann\nloop!!!\nm')"
 expect_llvm_run exclusivity "scripts/testdata/exclusivity_test.agn" "$(printf '24\n6\n21')"
 expect_gcc_run exclusivity "scripts/testdata/exclusivity_test.agn" "$(printf '24\n6\n21')"
+expect_llvm_run closure_capture "scripts/testdata/closure_capture_test.agn" "$(printf '100\n2\n3\n5\n5\n13\n5\nowned\n7\n4')"
+expect_gcc_run closure_capture "scripts/testdata/closure_capture_test.agn" "$(printf '100\n2\n3\n5\n5\n13\n5\nowned\n7\n4')"
 
 expect_freebsd_compile closures "examples/closures.agn"
 expect_freebsd_compile structs "examples/structs.agn"
@@ -433,5 +435,9 @@ expect_reject slice_return "scripts/testdata/reject/slice_return.agn" "cannot be
 expect_reject slice_own "scripts/testdata/reject/slice_own.agn" "a slice parameter cannot be 'own'"
 expect_reject slice_address "scripts/testdata/reject/slice_address.agn" "cannot take the address of a slice"
 expect_reject slice_missing_mut "scripts/testdata/reject/slice_missing_mut.agn" "write 'mut' before the argument"
+expect_reject closure_moves_capture "scripts/testdata/reject/closure_moves_capture.agn" "use of moved value 's'"
+expect_reject closure_escapes "scripts/testdata/reject/closure_escapes.agn" "cannot move 'f': the function does not own this parameter"
+expect_reject closure_captures_slice "scripts/testdata/reject/closure_captures_slice.agn" "cannot capture slice 's'"
+expect_reject closure_captures_borrow "scripts/testdata/reject/closure_captures_borrow.agn" "cannot move 's': the function does not own this parameter"
 
 exit $fail

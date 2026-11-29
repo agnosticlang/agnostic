@@ -556,6 +556,15 @@ struct Codegen::Impl {
             caps.push_back(CapInfo{name, lv.type, lv.addr});
         }
 
+        if (lit.byValue) {
+            for (auto& cap : caps) {
+                auto* size = llvm::ConstantInt::get(i64Ty, typeSize(cap.type));
+                auto* box = callRtAlloc(size);
+                builder.CreateMemCpy(box, llvm::MaybeAlign(1), cap.addr, llvm::MaybeAlign(1), size);
+                cap.addr = box;
+            }
+        }
+
         std::vector<Type> paramTypes;
         for (auto& p : lit.params) paramTypes.push_back(checker.resolveTypeString(p.type));
         Type retType = checker.resolveTypeString(lit.returnType);

@@ -558,6 +558,17 @@ struct GccBackend::Impl {
             caps.push_back(CapInfo{name, lv.type, bitcast(addr, ptrTy)});
         }
 
+        if (lit.byValue) {
+            for (auto& cap : caps) {
+                auto* typedPtr = gcc_jit_type_get_pointer(gccType(cap.type));
+                auto* box = materialize(callRtAlloc(constI64(long(typeSize(cap.type)))), ptrTy);
+                gcc_jit_block_add_assignment(
+                    curBlock, loc, gcc_jit_rvalue_dereference(bitcast(box, typedPtr), loc),
+                    gcc_jit_lvalue_as_rvalue(gcc_jit_rvalue_dereference(bitcast(cap.addr, typedPtr), loc)));
+                cap.addr = box;
+            }
+        }
+
         std::vector<Type> paramTypes;
         for (auto& p : lit.params) paramTypes.push_back(checker.resolveTypeString(p.type));
         Type retType = checker.resolveTypeString(lit.returnType);
