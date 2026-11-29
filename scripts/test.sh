@@ -236,6 +236,8 @@ expect_llvm_run constants "scripts/testdata/modules/constants_test.agn" "$(print
 expect_gcc_run constants "scripts/testdata/modules/constants_test.agn" "$(printf '7\n42\n200\nagn\n7\n2\n10')"
 expect_llvm_run branch_returns "scripts/testdata/branch_returns_test.agn" "a"
 expect_gcc_run branch_returns "scripts/testdata/branch_returns_test.agn" "a"
+expect_llvm_run enum_match "scripts/testdata/modules/enum_match_test.agn" "$(printf '4\n3\n2\n0\nzero\nsmall\nlimit\nother\n3\ntrue')"
+expect_gcc_run enum_match "scripts/testdata/modules/enum_match_test.agn" "$(printf '4\n3\n2\n0\nzero\nsmall\nlimit\nother\n3\ntrue')"
 
 expect_freebsd_compile closures "examples/closures.agn"
 expect_freebsd_compile structs "examples/structs.agn"
@@ -372,5 +374,10 @@ expect_reject duplicate_struct "scripts/testdata/reject/duplicate_struct.agn" "s
 expect_reject const_assign "scripts/testdata/reject/const_assign.agn" "cannot assign to constant 'N'"
 expect_reject const_overflow "scripts/testdata/reject/const_overflow.agn" "constant 'N': 300 does not fit in u8"
 expect_reject array_size_not_const "scripts/testdata/reject/array_size_not_const.agn" "size of array 'buf' must be a positive integer constant, got 'n'"
+expect_reject match_not_exhaustive "scripts/testdata/reject/match_not_exhaustive.agn" "match is not exhaustive, missing Color.Green"
+expect_reject match_duplicate "scripts/testdata/reject/match_duplicate.agn" "duplicate match pattern"
+expect_reject enum_to_int "scripts/testdata/reject/enum_to_int.agn" "declared as i64, initialized with Color (convert explicitly with 'as i64')"
+expect_reject int_to_enum "scripts/testdata/reject/int_to_enum.agn" "expected Color, got i64"
+expect_reject enum_unknown_variant "scripts/testdata/reject/enum_unknown_variant.agn" "enum 'Color' has no variant 'Gren' (did you mean 'Green'?)"
 
 exit $fail

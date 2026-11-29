@@ -182,12 +182,25 @@ struct ComptimeStmt { std::vector<Statement> body; };
 struct BreakStmt {};
 struct ContinueStmt {};
 
+struct MatchArm {
+    std::vector<Expression> patterns;
+    std::vector<Statement> body;
+    size_t line = 0;
+    size_t column = 0;
+};
+
+struct MatchStmt {
+    Expression subject;
+    std::vector<MatchArm> arms;
+    std::optional<std::vector<Statement>> elseBody;
+};
+
 struct Statement {
     std::variant<
         VarDeclStmt, ArrayDeclStmt, AssignmentStmt, ArrayAssignmentStmt,
         PointerAssignmentStmt, FieldAssignmentStmt, IfStmt, ForStmt,
         ReturnStmt, ExpressionStmt, ComptimeStmt,
-        BreakStmt, ContinueStmt, ConstDecl> node;
+        BreakStmt, ContinueStmt, ConstDecl, MatchStmt> node;
     size_t line = 0;
     size_t column = 0;
 };
@@ -214,6 +227,13 @@ struct StructDecl {
     std::vector<Parameter> fields;
 };
 
+struct EnumDecl {
+    std::string name;
+    std::vector<std::string> variants;
+    size_t line = 0;
+    size_t column = 0;
+};
+
 struct Import {
     std::string path;
     std::optional<std::string> alias;
@@ -230,6 +250,7 @@ struct Program {
     std::vector<Import> imports;
     std::vector<Function> functions;
     std::vector<StructDecl> structs;
+    std::vector<EnumDecl> enums;
     std::vector<ConstDecl> consts;
     std::unordered_map<std::string, Module> modules;
 };

@@ -14,7 +14,7 @@
 
 namespace agn::parser {
 
-enum class TypeKind { I64, I32, I8, U64, U32, U8, F64, Bool, String, Ptr, Array, Function, Struct, Void, Unknown };
+enum class TypeKind { I64, I32, I8, U64, U32, U8, F64, Bool, String, Ptr, Array, Function, Struct, Enum, Void, Unknown };
 
 struct Type {
     Type() = default;
@@ -78,6 +78,9 @@ private:
     Type parseTypeStr(const std::string& s, size_t& pos, std::vector<std::string>& unresolved);
     Type namedType(const std::string& name);
 
+    void registerEnums(const std::vector<ast::EnumDecl>& enums);
+    void lowerEnums();
+    void lowerType(Type& type) const;
     void registerStruct(const ast::StructDecl& decl);
     bool structContains(const std::string& outer, const std::string& target,
                         std::unordered_set<std::string>& visited) const;
@@ -86,6 +89,9 @@ private:
     void checkFunctionBody(ast::Function& func, const std::string& key, const std::string& modulePrefix = "");
     void checkStatement(ast::Statement& stmt);
     void checkComptimeBody(std::vector<ast::Statement>& body);
+    void checkMatch(ast::Statement& stmt);
+    std::optional<int64_t> checkPattern(ast::Expression& pattern, const Type& subject);
+    size_t matchCount_ = 0;
     Type checkExpression(ast::Expression& expr);
     Type checkFunctionLiteral(ast::FunctionLiteralExpr& lit);
 
@@ -104,6 +110,8 @@ private:
 
     std::unordered_map<std::string, std::vector<std::pair<std::string, Type>>> structs_;
     std::unordered_map<std::string, FunctionSignature> functions_;
+    std::unordered_map<std::string, std::vector<std::string>> enums_;
+    bool enumsLowered_ = false;
     std::vector<std::string> moduleNames_;
     std::vector<ScopeFrame> scopeStack_;
     std::vector<Type> returnTypeStack_;

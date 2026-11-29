@@ -295,6 +295,15 @@ ast::Statement cloneStmt(const ast::Statement& s) {
                 ast::ComptimeStmt copy;
                 copy.body = cloneStmts(node.body);
                 out.node = std::move(copy);
+            } else if constexpr (std::is_same_v<T, ast::MatchStmt>) {
+                ast::MatchStmt copy;
+                copy.subject = cloneExpr(node.subject);
+                for (auto& arm : node.arms) {
+                    copy.arms.push_back(
+                        ast::MatchArm{cloneExprs(arm.patterns), cloneStmts(arm.body), arm.line, arm.column});
+                }
+                if (node.elseBody) copy.elseBody = cloneStmts(*node.elseBody);
+                out.node = std::move(copy);
             } else if constexpr (std::is_same_v<T, ast::BreakStmt> || std::is_same_v<T, ast::ContinueStmt> ||
                                  std::is_same_v<T, ast::ConstDecl>) {
                 out.node = node;
@@ -496,6 +505,13 @@ void rewriteStmt(ast::Statement& s, MonoState& st, const GenSubst& subst) {
                 rewriteExpr(node.expr, st, subst);
             } else if constexpr (std::is_same_v<T, ast::ComptimeStmt>) {
                 for (auto& s2 : node.body) rewriteStmt(s2, st, subst);
+            } else if constexpr (std::is_same_v<T, ast::MatchStmt>) {
+                rewriteExpr(node.subject, st, subst);
+                for (auto& arm : node.arms) {
+                    for (auto& pattern : arm.patterns) rewriteExpr(pattern, st, subst);
+                    rewriteBlock(arm.body, st, subst);
+                }
+                if (node.elseBody) rewriteBlock(*node.elseBody, st, subst);
             }
         },
         s.node);

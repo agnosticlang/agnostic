@@ -31,6 +31,7 @@ private:
     ast::ConstDecl parseConstDecl();
     ast::Function parseFunction();
     ast::StructDecl parseStructDecl();
+    ast::EnumDecl parseEnumDecl();
     std::vector<ast::Parameter> parseParamList();
     std::string parseOptionalReturnType();
 
@@ -41,6 +42,9 @@ private:
     ast::Statement parsePointerAssignment();
     ast::Statement parseIf();
     ast::Statement parseFor();
+    bool startsMatch() const;
+    ast::Statement parseMatch();
+    ast::Expression parseHeaderExpression();
     ast::Statement parseReturn();
     ast::Statement parseComptime();
     std::vector<ast::Statement> parseBlock();

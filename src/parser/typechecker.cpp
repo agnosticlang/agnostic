@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <set>
 #include <unordered_set>
 
 namespace agn::parser {
@@ -35,7 +36,7 @@ bool Type::operator==(const Type& other) const {
             }
             return *returnType == *other.returnType;
         }
-        case TypeKind::Struct:
+        case TypeKind::Struct: case TypeKind::Enum:
             return structName == other.structName;
         default:
             return true;
@@ -108,7 +109,7 @@ bool Type::canAssignTo(const Type& other) const {
 bool Type::canCastTo(const Type& other) const {
     if (canAssignTo(other)) return true;
     if (isNumeric() && other.isNumeric()) return true;
-    if (kind == TypeKind::Bool && other.isInteger()) return true;
+    if ((kind == TypeKind::Bool || kind == TypeKind::Enum) && other.isInteger()) return true;
     bool fromAddress = kind == TypeKind::Ptr || kind == TypeKind::String;
     bool toAddress = other.kind == TypeKind::Ptr || other.kind == TypeKind::String;
     if (fromAddress && toAddress) return true;
@@ -153,7 +154,7 @@ std::string Type::toString() const {
         case TypeKind::Void: return "void";
         case TypeKind::Ptr: return "*" + pointee->toString();
         case TypeKind::Array: return "[" + elementType->toString() + ";" + std::to_string(arraySize) + "]";
-        case TypeKind::Struct: return structName;
+        case TypeKind::Struct: case TypeKind::Enum: return structName;
         case TypeKind::Function: {
             std::string s = "func(";
             for (size_t i = 0; i < paramTypes.size(); i++) {
@@ -183,6 +184,11 @@ Type TypeChecker::namedType(const std::string& name) {
     if (name.empty() || name == "void") return Type{TypeKind::Void};
     if (structs_.count(name)) {
         Type t; t.kind = TypeKind::Struct; t.structName = name;
+        return t;
+    }
+    if (enums_.count(name)) {
+        if (enumsLowered_) return Type{TypeKind::I64};
+        Type t; t.kind = TypeKind::Enum; t.structName = name;
         return t;
     }
     return Type{TypeKind::Unknown};
@@ -370,6 +376,7 @@ std::vector<std::string> TypeChecker::typeNames() const {
     std::vector<std::string> names = {"i64", "i32", "i8", "u64", "u32", "u8", "f64", "bool", "string", "int", "float"};
     auto structs = structNames();
     names.insert(names.end(), structs.begin(), structs.end());
+    for (auto& [name, variants] : enums_) names.push_back(name);
     return names;
 }
 
@@ -381,6 +388,51 @@ std::vector<std::string> TypeChecker::fieldNames(const std::string& structName) 
     return names;
 }
 
+void TypeChecker::registerEnums(const std::vector<ast::EnumDecl>& enums) {
+    for (auto& decl : enums) {
+        currentLine_ = decl.line;
+        currentColumn_ = decl.column;
+        if (decl.variants.empty()) addError("enum '" + decl.name + "' has no variants");
+        if (structs_.count(decl.name) || !enums_.emplace(decl.name, decl.variants).second) {
+            addError("type '" + decl.name + "' declared more than once");
+        }
+        for (size_t i = 0; i < decl.variants.size(); i++) {
+            if (std::find(decl.variants.begin(), decl.variants.begin() + static_cast<long>(i), decl.variants[i]) !=
+                decl.variants.begin() + static_cast<long>(i)) {
+                addError("enum '" + decl.name + "' declares variant '" + decl.variants[i] + "' more than once");
+            }
+        }
+    }
+}
+
+void TypeChecker::lowerType(Type& type) const {
+    if (type.kind == TypeKind::Enum) {
+        type = Type{TypeKind::I64};
+        return;
+    }
+    auto lowered = [this](const std::shared_ptr<Type>& inner) {
+        auto copy = std::make_shared<Type>(*inner);
+        lowerType(*copy);
+        return copy;
+    };
+    if (type.pointee) type.pointee = lowered(type.pointee);
+    if (type.elementType) type.elementType = lowered(type.elementType);
+    if (type.returnType) type.returnType = lowered(type.returnType);
+    for (auto& param : type.paramTypes) lowerType(param);
+}
+
+void TypeChecker::lowerEnums() {
+    for (auto& [name, fields] : structs_) {
+        for (auto& field : fields) lowerType(field.second);
+    }
+    for (auto& [name, sig] : functions_) {
+        if (sig.receiver) lowerType(sig.receiver->second);
+        for (auto& param : sig.params) lowerType(param.second);
+        lowerType(sig.returnType);
+    }
+    enumsLowered_ = true;
+}
+
 bool TypeChecker::checkProgram(ast::Program& program) {
     program_ = &program;
     for (auto& s : program.structs) {
@@ -388,6 +440,7 @@ bool TypeChecker::checkProgram(ast::Program& program) {
             addError("struct '" + s.name + "' declared more than once");
         }
     }
+    registerEnums(program.enums);
     for (auto& s : program.structs) registerStruct(s);
     for (auto& s : program.structs) {
         std::unordered_set<std::string> visited;
@@ -414,7 +467,9 @@ bool TypeChecker::checkProgram(ast::Program& program) {
         }
     }
 
-    return errors_.empty();
+    if (!errors_.empty()) return false;
+    lowerEnums();
+    return true;
 }
 
 void TypeChecker::checkFunctionBody(ast::Function& func, const std::string& key, const std::string& modulePrefix) {
@@ -594,6 +649,115 @@ void TypeChecker::checkStatement(ast::Statement& stmt) {
         checkComptimeBody(n->body);
         return;
     }
+    if (std::get_if<ast::MatchStmt>(&stmt.node)) {
+        checkMatch(stmt);
+        return;
+    }
+}
+
+static std::optional<int64_t> patternValue(const ast::Expression& pattern) {
+    if (auto* b = std::get_if<ast::BoolExpr>(&pattern.node)) return b->value ? 1 : 0;
+    if (auto* cast = std::get_if<ast::CastExpr>(&pattern.node)) return patternValue(*cast->operand);
+    return integerConstant(pattern);
+}
+
+std::optional<int64_t> TypeChecker::checkPattern(ast::Expression& pattern, const Type& subject) {
+    size_t errorsBefore = errors_.size();
+    Type type = checkExpression(pattern);
+    if (errors_.size() != errorsBefore) return std::nullopt;
+    auto value = patternValue(pattern);
+    if (!value) {
+        addError("match pattern must be an enum variant, an integer constant, or a bool");
+        return std::nullopt;
+    }
+    if (!assignable(pattern, type, subject)) {
+        addError("match pattern has type " + type.toString() + ", expected " + subject.toString());
+        return std::nullopt;
+    }
+    return value;
+}
+
+void TypeChecker::checkMatch(ast::Statement& stmt) {
+    auto& match = std::get<ast::MatchStmt>(stmt.node);
+    Type subject = checkExpression(match.subject);
+    bool isEnum = subject.kind == TypeKind::Enum;
+    bool isBool = subject.kind == TypeKind::Bool;
+    if (!isEnum && !isBool && !(subject.isInteger())) {
+        if (subject.kind != TypeKind::Unknown) {
+            addError("match requires an enum, integer, or bool value, got " + subject.toString());
+        }
+        return;
+    }
+    if (match.arms.empty()) {
+        addError("match needs at least one pattern arm");
+        return;
+    }
+
+    std::set<int64_t> covered;
+    for (auto& arm : match.arms) {
+        for (auto& pattern : arm.patterns) {
+            currentLine_ = arm.line;
+            currentColumn_ = arm.column;
+            auto value = checkPattern(pattern, subject);
+            if (value && !covered.insert(*value).second) addError("duplicate match pattern");
+        }
+        for (auto& s : arm.body) checkStatement(s);
+    }
+    if (match.elseBody) for (auto& s : *match.elseBody) checkStatement(s);
+
+    currentLine_ = stmt.line;
+    currentColumn_ = stmt.column;
+    if (!match.elseBody) {
+        if (isEnum) {
+            auto& variants = enums_.at(subject.structName);
+            std::string missing;
+            for (size_t i = 0; i < variants.size(); i++) {
+                if (covered.count(static_cast<int64_t>(i))) continue;
+                missing += (missing.empty() ? "" : ", ") + subject.structName + "." + variants[i];
+            }
+            if (!missing.empty()) addError("match is not exhaustive, missing " + missing + " (or add 'else')");
+        } else if (!isBool || covered.size() != 2) {
+            addError("match is not exhaustive (add 'else')");
+        }
+    }
+    if (!errors_.empty()) return;
+
+    std::string name = "__match_" + std::to_string(matchCount_++);
+    std::vector<ast::Statement> tail;
+    size_t last = match.arms.size();
+    if (match.elseBody) tail = std::move(*match.elseBody);
+    else tail = std::move(match.arms[--last].body);
+
+    for (size_t i = last; i-- > 0;) {
+        auto& arm = match.arms[i];
+        std::optional<ast::Expression> condition;
+        for (auto& pattern : arm.patterns) {
+            ast::Expression equal{ast::BinaryExpr{
+                ast::BinaryOp::Equal, std::make_unique<ast::Expression>(ast::Expression{ast::IdentifierExpr{name}}),
+                std::make_unique<ast::Expression>(std::move(pattern))}};
+            if (!isEnum && !isBool) {
+                auto& right = *std::get<ast::BinaryExpr>(equal.node).right;
+                wrapInCast(right, subject);
+            }
+            if (!condition) {
+                condition = std::move(equal);
+                continue;
+            }
+            condition = ast::Expression{ast::BinaryExpr{ast::BinaryOp::Or,
+                                                        std::make_unique<ast::Expression>(std::move(*condition)),
+                                                        std::make_unique<ast::Expression>(std::move(equal))}};
+        }
+        ast::Statement branch{ast::IfStmt{std::move(*condition), std::move(arm.body), std::move(tail)},
+                              arm.line, arm.column};
+        tail.clear();
+        tail.push_back(std::move(branch));
+    }
+
+    std::vector<ast::Statement> lowered;
+    lowered.push_back(ast::Statement{ast::VarDeclStmt{name, subject.toString(), std::move(match.subject)},
+                                     stmt.line, stmt.column});
+    for (auto& s : tail) lowered.push_back(std::move(s));
+    stmt.node = ast::IfStmt{ast::Expression{ast::BoolExpr{true}}, std::move(lowered), std::nullopt};
 }
 
 Type TypeChecker::checkFunctionLiteral(ast::FunctionLiteralExpr& lit) {
@@ -901,6 +1065,21 @@ Type TypeChecker::checkExpression(ast::Expression& expr) {
     }
 
     if (auto* n = std::get_if<ast::FieldAccessExpr>(&expr.node)) {
+        auto* typeName = std::get_if<ast::IdentifierExpr>(&n->object->node);
+        if (typeName && enums_.count(typeName->name) && !lookupVar(typeName->name)) {
+            std::string enumName = typeName->name;
+            auto& variants = enums_.at(enumName);
+            auto it = std::find(variants.begin(), variants.end(), n->field);
+            if (it == variants.end()) {
+                addError("enum '" + enumName + "' has no variant '" + n->field + "'" + didYouMean(n->field, variants));
+                return Type{TypeKind::Unknown};
+            }
+            Type type; type.kind = TypeKind::Enum; type.structName = enumName;
+            ast::Expression index{ast::NumberExpr{it - variants.begin()}};
+            wrapInCast(index, type);
+            expr = std::move(index);
+            return type;
+        }
         Type objType = checkExpression(*n->object);
         if (objType.kind != TypeKind::Struct) {
             addError("field access requires a struct type, got " + objType.toString());

@@ -84,6 +84,7 @@ struct ModuleLoader {
     std::set<std::string> loaded;
     std::vector<std::string> chain;
     std::vector<agn::ast::StructDecl> structs;
+    std::vector<agn::ast::EnumDecl> enums;
 };
 
 void reportImportCycle(const std::vector<std::string>& chain, const std::string& repeated) {
@@ -116,6 +117,7 @@ void loadModules(agn::ast::Program& program, ModuleLoader& loader) {
         loadModules(modProgram, loader);
         loader.chain.pop_back();
         for (auto& s : modProgram.structs) loader.structs.push_back(std::move(s));
+        for (auto& e : modProgram.enums) loader.enums.push_back(std::move(e));
 
         for (auto& [name, sub] : modProgram.modules) program.modules[name] = std::move(sub);
 
@@ -226,10 +228,11 @@ int main(int argc, char** argv) {
             return 1;
         }
         auto resultProgram = parseSource(readFile(resultFile.string()), resultFile.string());
-        ModuleLoader loader{sourceDir, exeDir, {}, {}, std::move(resultProgram.structs)};
+        ModuleLoader loader{sourceDir, exeDir, {}, {}, std::move(resultProgram.structs), {}};
         loadModules(program, loader);
         for (auto& s : program.structs) loader.structs.push_back(std::move(s));
         program.structs = std::move(loader.structs);
+        for (auto& e : loader.enums) program.enums.push_back(std::move(e));
     } catch (const agn::misc::CompileError& err) {
         err.display();
         return 1;

@@ -85,6 +85,8 @@ ast::Program Parser::parse() {
         if (current().kind == TokenKind::Eof) break;
         if (current().kind == TokenKind::Struct) {
             program.structs.push_back(parseStructDecl());
+        } else if (isWord(0, "enum") && peek(1).kind == TokenKind::Identifier) {
+            program.enums.push_back(parseEnumDecl());
         } else if (startsConstDecl(0)) {
             program.consts.push_back(parseConstDecl());
             skipNewlines();
@@ -363,6 +365,28 @@ ast::StructDecl Parser::parseStructDecl() {
     return ast::StructDecl{name, typeParams, fields};
 }
 
+ast::EnumDecl Parser::parseEnumDecl() {
+    advance();
+    ast::EnumDecl decl;
+    decl.name = current().text;
+    decl.line = current().line;
+    decl.column = current().column;
+    advance();
+    skipNewlines();
+    expect(TokenKind::LeftBrace);
+    skipNewlines();
+    while (current().kind != TokenKind::RightBrace) {
+        if (current().kind != TokenKind::Identifier) error("expected enum variant name");
+        decl.variants.push_back(current().text);
+        advance();
+        if (current().kind == TokenKind::Comma) advance();
+        skipNewlines();
+    }
+    expect(TokenKind::RightBrace);
+    skipNewlines();
+    return decl;
+}
+
 ast::Statement Parser::parseStatement() {
     size_t line = current().line;
     size_t column = current().column;
@@ -397,6 +421,7 @@ ast::Statement Parser::parseStatementBody() {
         }
         case TokenKind::Identifier: {
             if (startsConstDecl(0)) return ast::Statement{parseConstDecl()};
+            if (startsMatch()) return parseMatch();
             if (peek(1).kind == TokenKind::Assign || peek(1).kind == TokenKind::LBracket) {
                 return parseAssignmentLike();
             }
@@ -503,6 +528,59 @@ ast::Statement Parser::parseIf() {
     }
 
     return ast::Statement{ast::IfStmt{std::move(condition), std::move(thenBody), std::move(elseBody)}};
+}
+
+bool Parser::startsMatch() const {
+    if (!isWord(0, "match")) return false;
+    switch (peek(1).kind) {
+        case TokenKind::Assign: case TokenKind::Dot: case TokenKind::LeftParen: case TokenKind::LBracket:
+        case TokenKind::Newline: case TokenKind::RightBrace: case TokenKind::Eof:
+            return false;
+        default:
+            return true;
+    }
+}
+
+ast::Expression Parser::parseHeaderExpression() {
+    bool saved = noStructLiteral_;
+    noStructLiteral_ = true;
+    ast::Expression expr = parseExpression();
+    noStructLiteral_ = saved;
+    return expr;
+}
+
+ast::Statement Parser::parseMatch() {
+    advance();
+    ast::MatchStmt match;
+    match.subject = parseHeaderExpression();
+    skipNewlines();
+    expect(TokenKind::LeftBrace);
+    skipNewlines();
+    while (current().kind != TokenKind::RightBrace) {
+        if (current().kind == TokenKind::Else) {
+            if (match.elseBody) error("match has more than one 'else' arm");
+            advance();
+            skipNewlines();
+            expect(TokenKind::LeftBrace);
+            match.elseBody = parseBlock();
+            continue;
+        }
+        ast::MatchArm arm;
+        arm.line = current().line;
+        arm.column = current().column;
+        arm.patterns.push_back(parseHeaderExpression());
+        while (current().kind == TokenKind::Comma) {
+            advance();
+            skipNewlines();
+            arm.patterns.push_back(parseHeaderExpression());
+        }
+        skipNewlines();
+        expect(TokenKind::LeftBrace);
+        arm.body = parseBlock();
+        match.arms.push_back(std::move(arm));
+    }
+    expect(TokenKind::RightBrace);
+    return ast::Statement{std::move(match)};
 }
 
 ast::Statement Parser::parseFor() {

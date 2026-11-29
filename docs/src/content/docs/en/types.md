@@ -127,3 +127,15 @@ Generic *structs*, resolved at compile time by monomorphization, exist — see [
 structs](/en/structs/#generic-structs). Generic *functions* exist too, via `comptime` parameters instead
 of `<...>` syntax — see [Generic functions](/en/comptime/#generic-functions). There is no `match`/`switch`
 expression; branching is `if`/`else` only (see [Control Flow](/en/control-flow/)).
+
+## Enums
+
+```agn
+enum Color {
+    Red, Green, Blue
+}
+```
+
+An enum is a distinct type with named variants, written as `Color.Red`. Variants can be separated by commas or newlines. The zero value is the first variant. Values of the same enum can be compared with `==` and `!=`. `c as int` gives the position of the variant, starting at 0. There is no conversion from an integer to an enum. Enums declared in a module are visible to the whole program under their own names.
+
+Use [`match`](/en/control-flow/#match) to branch on an enum.

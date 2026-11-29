@@ -72,3 +72,18 @@ for found < 10 {
 ## return
 
 `return` with no value exits a function that returns nothing. `return expr` exits with a value; the function's declared return type and `expr`'s type must be compatible. A function falling off the end of its body without an explicit `return` returns the return type's zero value (or, for `main`, exits with status 0).
+
+## match
+
+```agn
+match color {
+    Color.Red {
+        stdio.PrintlnStr("red")
+    }
+    Color.Green, Color.Blue {
+        stdio.PrintlnStr("other")
+    }
+}
+```
+
+`match` branches on an enum, integer, or bool value. A pattern is an enum variant, an integer literal or constant, or `true` or `false`. One arm can list several patterns separated by commas. Only the matching arm runs. A match must be exhaustive: it needs every enum variant or both bool values, or an `else` arm. Matching an integer always needs `else`. A repeated pattern is an error. `break` and `continue` inside an arm apply to the enclosing loop. `match` does not bind the fields of `Result` or `Option`.

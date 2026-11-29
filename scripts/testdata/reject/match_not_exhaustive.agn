@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+enum Color {
+    Red, Green
+}
+
+func main() {
+    var c Color = Color.Red
+    match c {
+        Color.Red {}
+    }
+}
