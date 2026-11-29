@@ -9,12 +9,13 @@ description: CLI flags, backends, memory, and packaging.
 agnostic <source.agn> [options]
   --backend=llvm|gcc       select codegen backend (default: llvm)
   --target-os=linux|freebsd|windows|hurd  (default: linux)
-  --output=<path>          output executable path
+  -o <path>, --output=<path>  output executable path (default: the source path without .agn)
+  -c, --compile-only       emit an object file (<output>.o) without linking
   --version                print version and exit
   --help                   print usage and exit
 ```
 
-`--llvm` and `--gcc` are accepted as shorthand for the matching `--backend=` value.
+`--llvm` and `--gcc` are accepted as shorthand for the matching `--backend=` value. Unknown options and a second source file are errors. The compiler does not write over the source file: for a source without the `.agn` extension, pass `-o`.
 
 ## Backends
 
@@ -40,7 +41,8 @@ The `hurd` target produces a static ELF executable for x86-64 GNU/Hurd without g
 
 ## Diagnostics
 
-Type errors report a real `file:line:column`, a colored pointer into the source line, and, where the compiler finds a close match, a suggestion:
+Errors report `file:line:column`, a pointer into the source line, and, where the compiler finds a close match, a suggestion. An error in an imported module points into the module file. Output is colored only when it goes to a terminal and `NO_COLOR` is not set.
+
 
 ```
 error: variable 'countr' not declared (did you mean 'counter'?) (in main)

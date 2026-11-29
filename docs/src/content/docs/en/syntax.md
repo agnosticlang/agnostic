@@ -28,7 +28,7 @@ Two forms of line comment, both extending to the end of the line:
 # also a comment
 ```
 
-There are no block comments.
+`/* ... */` is a block comment. It can span lines and does not nest.
 
 ## Imports
 
@@ -104,6 +104,19 @@ point.x = 6
 
 A variable is visible from its declaration to the end of the block that declares it. The bodies of `if`, `else`, `for`, and `match` arms are blocks. An inner block can declare a variable with the same name as an outer one, which hides the outer variable until the block ends. A `comptime` block does not open a scope.
 
+## Line breaks
+
+A line break ends a statement. An expression continues on the next line if the line ends with a binary operator or `=`, or if it is inside parentheses. Parameter and argument lists can span lines, with an optional trailing comma.
+
+```agn
+var total int = first +
+    second
+var result int = sum(
+    total,
+    1,
+)
+```
+
 ## Operators
 
 Arithmetic: `+`, `-`, `*`, `/`, `%`. Comparison: `==`, `!=`, `<`, `<=`, `>`, `>=`. Logical: `&&`, `||`, `!`. Bitwise: `&`, `|`, `^`, `<<`, `>>`. Cast: `as` (see [Casts](/en/types/#casts)). String concatenation: `++`.
@@ -116,13 +129,17 @@ Integer division or remainder by zero stops the program with `fatal error: divis
 var greeting string = "foo" ++ "bar"
 ```
 
+`a += b` is short for `a = a + b`. The same form exists for `-`, `*`, `/`, `%`, `++`, `&`, `|`, `^`, `<<`, and `>>`. The left side is a variable, a field, a dereferenced pointer, or an array element indexed by a variable or a number. There are no `++` and `--` increment statements.
+
+`++` takes two strings. To put another value into a string, use [interpolation](#string-interpolation). An expression that is not a call cannot be used as a statement.
+
 There is no operator overloading.
 
 ## Literals
 
-Integer literals are decimal only: `0`, `42`, `1000000`. There is no hexadecimal, octal, or binary literal syntax. A literal with a decimal point (`3.14`) is an `f64` literal; see [Types](/en/types/). `true` and `false` are `bool` literals.
+Integer literals are decimal (`42`), hexadecimal (`0x2A`), or binary (`0b101010`). There are no octal literals or digit separators. A literal larger than `9223372036854775807` is a compile error. There are no character and array literals. A literal with a decimal point (`3.14`) is an `f64` literal; see [Types](/en/types/). `true` and `false` are `bool` literals.
 
-String literals are double-quoted with `\n`, `\t`, `\r`, `\\`, and `\"` escapes:
+String literals are double-quoted with `\n`, `\t`, `\r`, `\\`, `\"`, and `\'` escapes. Any other escape is a compile error, and a string literal is at most 65535 bytes:
 
 ```agn
 var s string = "line one\nline two"

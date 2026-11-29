@@ -43,10 +43,10 @@ var a Vector2 = Vector2{x: 3, y: 4}
 stdio.Println(a.Length2())   // 25
 ```
 
-The receiver is passed by reference (as a hidden pointer to the caller's variable), not copied. Assigning to a receiver field inside a method mutates the caller's own struct:
+The receiver takes the same [modes](/en/functions/#parameter-modes) as a parameter. A plain receiver is read only. A method with a `mut` receiver changes the caller's value:
 
 ```agn
-func (v Vector2) SetX(newX i64) {
+func (v mut Vector2) SetX(newX i64) {
     v.x = newX
 }
 
@@ -77,11 +77,13 @@ a.x = 10
 stdio.Println(a.x)
 ```
 
+Fields and methods can be chained: `a.b.c = 1`, `a.b.method()`, `list[i].x += 1`, `make().b.method()`.
+
 ## Generic structs
 
 Structs can take type parameters, resolved at compile time by monomorphization: each distinct
 combination of type arguments used in the program (`Result<int,string>`, `Result<int,bool>`, ...)
-generates its own concrete struct behind the scenes. There is no pattern matching, but there are generic
+generates its own concrete struct behind the scenes. There are also generic
 *functions* — see [Generic functions](/en/comptime/#generic-functions) — via `comptime` parameters rather
 than this `<...>` syntax.
 
@@ -113,7 +115,3 @@ if !r.ok {
     stdio.PrintlnStr(r.err)
 }
 ```
-
-As with any struct, assign the result to a local variable before accessing its fields — `.field`
-access on a call result or a chained `.field.field` isn't supported (see [Field access and
-assignment](#field-access-and-assignment) above).

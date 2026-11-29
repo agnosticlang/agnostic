@@ -141,7 +141,7 @@ A value converts implicitly only in these cases:
 - from an integer literal, or a negated one, to any numeric type that holds its value;
 - from `*[N]T` to `*T`.
 
-Any other conversion needs an explicit [cast](#casts) or is a compile error. Narrowing (`i64` to `i8`), changing signedness (`i32` to `u32`), `f64` to an integer, and `i64` or `u64` to `f64` all lose values for some inputs, so they are written with `as`. `bool` and numbers do not convert into each other, and pointers do not convert to or from numbers. The conditions of `if` and `for` and the operands of `!`, `&&`, and `||` must be `bool`. `==` and `!=` need operands of compatible types, and `<`, `<=`, `>`, `>=` need numeric operands.
+Any other conversion needs an explicit [cast](#casts) or is a compile error. Narrowing (`i64` to `i8`), changing signedness (`i32` to `u32`), `f64` to an integer, and `i64` or `u64` to `f64` all lose values for some inputs, so they are written with `as`. `bool` and numbers do not convert into each other, and pointers do not convert to or from numbers. The conditions of `if` and `for` and the operands of `!`, `&&`, and `||` must be `bool`. `==` and `!=` need operands of compatible types, and `<`, `<=`, `>`, `>=` need numbers or strings.
 
 The two operands of an arithmetic, bitwise, or comparison operator are brought to one type first. An integer literal takes the type of the other operand (`x + 1` with `x i8` is `i8`); otherwise the operand of the smaller type converts to the other one by the rules above (`i8 + i64` is `i64`). Operands that neither rule unifies, such as `i32` and `u32` or `f64` and `i64`, are a compile error. The right operand of `<<` and `>>` is a shift count and can be any integer type.
 
@@ -158,8 +158,7 @@ error: mismatched operand types f64 and i64 (convert one side explicitly with 'a
 
 Generic *structs*, resolved at compile time by monomorphization, exist — see [Generic
 structs](/en/structs/#generic-structs). Generic *functions* exist too, via `comptime` parameters instead
-of `<...>` syntax — see [Generic functions](/en/comptime/#generic-functions). There is no `match`/`switch`
-expression; branching is `if`/`else` only (see [Control Flow](/en/control-flow/)).
+of `<...>` syntax, see [Generic functions](/en/comptime/#generic-functions). [`match`](/en/control-flow/#match) works on enums only; there is no general pattern matching.
 
 ## Enums
 

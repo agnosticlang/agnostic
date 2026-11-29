@@ -13,17 +13,15 @@ if x > 0 {
 }
 ```
 
-Braces are required. The condition must be a `bool`; to test a number, compare it (`if n != 0`). There is no `else if`; an `else` branch that starts with another `if` must nest it in its own block:
+Braces are required. The condition must be a `bool`; to test a number, compare it (`if n != 0`). `else if` chains conditions:
 
 ```agn
 if x % 15 == 0 {
     stdio.PrintlnStr("FizzBuzz")
+} else if x % 3 == 0 {
+    stdio.PrintlnStr("Fizz")
 } else {
-    if x % 3 == 0 {
-        stdio.PrintlnStr("Fizz")
-    } else {
-        stdio.Println(x)
-    }
+    stdio.Println(x)
 }
 ```
 
