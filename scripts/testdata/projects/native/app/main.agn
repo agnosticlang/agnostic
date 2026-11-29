@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+import "hashlib"
+
+extern func twice(a int) -> int
+
+func main() {
+    stdio.Println(hashlib.Hash("abc") as int)
+    var i int = 0
+    for i < 200000 {
+        var s string = hashlib.Repeat("ab", 100)
+        i += 1
+    }
+    stdio.PrintlnStr(hashlib.Repeat("ab", 3))
+    stdio.Println(hashlib.Check())
+    unsafe {
+        stdio.Println(twice(21))
+    }
+}

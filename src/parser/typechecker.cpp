@@ -576,6 +576,36 @@ void TypeChecker::checkConstantIndex(const ast::Expression& index, const Type& a
     }
 }
 
+void TypeChecker::checkExternSignature(const ast::Function& func) {
+    currentFile_ = func.file;
+    currentFunction_ = func.name;
+    const FunctionSignature& sig = functions_.at(ast::functionKey(func));
+    auto passable = [](const Type& type) {
+        return type.isNumeric() || type.kind == TypeKind::Bool || type.kind == TypeKind::String ||
+               type.kind == TypeKind::Ptr;
+    };
+    for (size_t i = 0; i < func.params.size(); i++) {
+        currentLine_ = func.params[i].line;
+        currentColumn_ = func.params[i].column;
+        if (func.params[i].isComptime) addError("an extern function cannot have 'comptime' parameters");
+        if (sig.mode(i) != ast::ParamMode::Read) {
+            addError("a parameter of an extern function cannot be 'mut' or 'own', pass a pointer");
+        }
+        if (!passable(sig.params[i].second)) {
+            addError("an extern function takes only numbers, bool, string, and pointers, not " +
+                     sig.params[i].second.toString());
+        }
+    }
+    currentLine_ = func.line;
+    currentColumn_ = func.column;
+    if (sig.returnType.kind != TypeKind::Void && !passable(sig.returnType)) {
+        addError("an extern function returns only numbers, bool, string, or pointers, not " +
+                 sig.returnType.toString());
+    }
+    currentFile_.clear();
+    currentFunction_.clear();
+}
+
 void TypeChecker::checkMainSignature(const ast::Function& func) {
     auto& sig = functions_.at("main");
     bool returnsAllowed = sig.returnType.kind == TypeKind::Void || sig.returnType.kind == TypeKind::I64 ||
@@ -778,7 +808,10 @@ bool TypeChecker::checkProgram(ast::Program& program) {
     for (auto& mod : program.modules) moduleNames_.push_back(mod.name);
     currentFile_.clear();
 
-    for (auto& f : program.functions) checkFunctionBody(f, ast::functionKey(f));
+    for (auto& f : program.functions) {
+        if (f.isExtern) checkExternSignature(f);
+        else checkFunctionBody(f, ast::functionKey(f));
+    }
 
     checkPendingInstantiations();
     if (!errors_.empty()) return false;

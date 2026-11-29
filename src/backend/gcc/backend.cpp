@@ -719,7 +719,34 @@ struct GccBackend::Impl {
         }
     }
 
+    void defineExtern(ast::Function& f) {
+        std::string key = ast::functionKey(f);
+        auto& sig = checker.functions().at(key);
+        gcc_jit_function* wrapper = functionTable.at(key);
+        std::vector<gcc_jit_param*> params;
+        for (size_t i = 0; i < sig.params.size(); i++) addParam(params, sig, i);
+        auto* external = gcc_jit_context_new_function(ctxt, loc, GCC_JIT_FUNCTION_IMPORTED, fnReturnType(sig),
+                                                      ast::nativeSymbol(f).c_str(), int(params.size()),
+                                                      params.data(), 0);
+        std::vector<gcc_jit_rvalue*> args;
+        for (size_t i = 0; i < sig.params.size(); i++) {
+            args.push_back(gcc_jit_param_as_rvalue(gcc_jit_function_get_param(wrapper, int(i) + 1)));
+        }
+        auto* call = gcc_jit_context_new_call(ctxt, loc, external, int(args.size()), args.data());
+        auto* block = gcc_jit_function_new_block(wrapper, "entry");
+        if (sig.returnType.kind == TypeKind::Void) {
+            gcc_jit_block_add_eval(block, loc, call);
+            gcc_jit_block_end_with_void_return(block, loc);
+        } else {
+            gcc_jit_block_end_with_return(block, loc, call);
+        }
+    }
+
     void defineFunction(ast::Function& f) {
+        if (f.isExtern) {
+            defineExtern(f);
+            return;
+        }
         std::string key = ast::functionKey(f);
         gcc_jit_function* fn = functionTable.at(key);
         bool isMain = (f.name == "main" && !f.receiver);

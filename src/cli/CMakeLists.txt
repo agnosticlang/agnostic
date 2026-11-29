@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
-add_library(agn_driver OBJECT main.cpp modules.cpp compile.cpp commands.cpp)
+add_library(agn_driver OBJECT main.cpp modules.cpp compile.cpp commands.cpp native.cpp)
 target_include_directories(agn_driver PRIVATE ${PROJECT_SOURCE_DIR}/include)
 target_compile_definitions(agn_driver PRIVATE AGNOSTIC_VERSION="${AGNOSTIC_VERSION}"
-                                              AGNOSTIC_SOURCE_STDLIB_DIR="${PROJECT_SOURCE_DIR}/stdlib")
+                                              AGNOSTIC_SOURCE_STDLIB_DIR="${PROJECT_SOURCE_DIR}/stdlib"
+                                              AGNOSTIC_SOURCE_NATIVE_DIR="${PROJECT_SOURCE_DIR}/native")
 
 add_executable(agnostic)
 if(AGNOSTIC_EMBED_SHIM)

@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package native
+
+extern func join_raw(a string, b string) -> string
+extern func sum_raw(a i8, b u8, c i32) -> i32
+
+pub func Join(a string, b string) -> string {
+    unsafe {
+        return join_raw(a, b)
+    }
+}
+
+pub func Sum(a i8, b u8, c i32) -> i32 {
+    unsafe {
+        return sum_raw(a, b, c)
+    }
+}

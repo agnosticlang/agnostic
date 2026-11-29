@@ -358,8 +358,9 @@ ast::Function Parser::parseFunction() {
         advance();
         isPub = true;
     }
+    bool isExtern = isWord(0, "extern") && peek(1).kind == TokenKind::Func;
     bool isUnsafe = isWord(0, "unsafe") && peek(1).kind == TokenKind::Func;
-    if (isUnsafe) advance();
+    if (isExtern || isUnsafe) advance();
     expect(TokenKind::Func);
 
     std::optional<ast::Parameter> receiver;
@@ -389,9 +390,16 @@ ast::Function Parser::parseFunction() {
 
     std::string returnType = parseOptionalReturnType();
 
-    skipNewlines();
-    expect(TokenKind::LeftBrace);
-    auto body = parseBlock();
+    std::vector<ast::Statement> body;
+    if (isExtern) {
+        if (receiver) error("a method cannot be 'extern'");
+        skipNewlines();
+        if (current().kind == TokenKind::LeftBrace) error("an extern function is written in C++ and has no body");
+    } else {
+        skipNewlines();
+        expect(TokenKind::LeftBrace);
+        body = parseBlock();
+    }
 
     bool isExported = isPub || (!name.empty() && std::isupper(static_cast<unsigned char>(name[0])));
 
@@ -402,7 +410,8 @@ ast::Function Parser::parseFunction() {
     func.returnType = returnType;
     func.body = std::move(body);
     func.isExported = isExported;
-    func.isUnsafe = isUnsafe;
+    func.isUnsafe = isUnsafe || isExtern;
+    func.isExtern = isExtern;
     func.line = line;
     func.column = column;
     return func;

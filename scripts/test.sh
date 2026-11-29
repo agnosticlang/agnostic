@@ -663,4 +663,18 @@ expect_manifest_error dotted_key "$HEAD_TOML"'a.b = 1\n' 'dotted keys are not su
 expect_manifest_error trailing_text "$HEAD_TOML"'x = 1 y\n' 'unexpected text at the end of the line'
 expect_manifest_error bad_dependency "$HEAD_TOML"'[dependencies]\nx = "1.0.0"\n' "must be a table with 'git' and 'version', or with 'path'"
 expect_manifest_error missing_folder "$HEAD_TOML"'[dependencies]\nx = { path = "nowhere" }\n' "no folder"
+
+for backend in llvm gcc; do
+    expect_project native scripts/testdata/projects/native/app "$backend" 0 "$(printf -- '-1792535898324117685\nababab\n8366\n42')"
+done
+extern_output="$(printf 'abcd!\n\n105')"
+expect_limited_run extern scripts/testdata/extern/extern_test.agn "$extern_output" llvm 8192
+expect_limited_run extern scripts/testdata/extern/extern_test.agn "$extern_output" gcc 8192
+expect_windows_run extern scripts/testdata/extern/extern_test.agn "$extern_output"
+expect_reject extern_unsafe "scripts/testdata/reject/extern_unsafe.agn" "unsafe"
+expect_reject extern_body "scripts/testdata/reject/extern_body.agn" "has no body"
+expect_reject extern_mut "scripts/testdata/reject/extern_mut.agn" "cannot be 'mut' or 'own'"
+expect_reject extern_struct "scripts/testdata/reject/extern_struct.agn" "takes only numbers"
+expect_reject extern_slice "scripts/testdata/reject/extern_slice.agn" "takes only numbers"
+expect_reject extern_method "scripts/testdata/reject/extern_method.agn" "a method cannot be 'extern'"
 exit $fail

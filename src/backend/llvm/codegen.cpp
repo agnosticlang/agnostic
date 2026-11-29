@@ -649,7 +649,42 @@ struct Codegen::Impl {
         return entryBuilder.CreateAlloca(type, nullptr, name);
     }
 
+    void defineExtern(ast::Function& f) {
+        std::string key = ast::functionKey(f);
+        auto& sig = checker.functions().at(key);
+        llvm::Function* wrapper = functionTable.at(key);
+        auto* external = llvm::Function::Create(fnTypeFor(sig, false), llvm::Function::ExternalLinkage,
+                                                ast::nativeSymbol(f), mod.get());
+        auto extension = [](const Type& type) -> std::optional<llvm::Attribute::AttrKind> {
+            if (type.kind == TypeKind::I8) return llvm::Attribute::SExt;
+            if (type.kind == TypeKind::U8 || type.kind == TypeKind::Bool) return llvm::Attribute::ZExt;
+            return std::nullopt;
+        };
+        llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx, "entry", wrapper));
+        std::vector<llvm::Value*> args;
+        for (auto& arg : wrapper->args()) {
+            if (arg.getArgNo() > 0) args.push_back(&arg);
+        }
+        auto* call = b.CreateCall(external, args);
+        for (unsigned i = 0; i < sig.params.size(); i++) {
+            if (auto kind = extension(sig.params[i].second)) {
+                external->addParamAttr(i, *kind);
+                call->addParamAttr(i, *kind);
+            }
+        }
+        if (auto kind = extension(sig.returnType)) {
+            external->addRetAttr(*kind);
+            call->addRetAttr(*kind);
+        }
+        if (sig.returnType.kind == TypeKind::Void) b.CreateRetVoid();
+        else b.CreateRet(call);
+    }
+
     void defineFunction(ast::Function& f) {
+        if (f.isExtern) {
+            defineExtern(f);
+            return;
+        }
         std::string key = ast::functionKey(f);
         llvm::Function* fn = functionTable.at(key);
         bool isMain = (f.name == "main" && !f.receiver);

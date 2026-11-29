@@ -104,6 +104,12 @@ parser::SourceUnit ModuleLoader::loadMainFile(const fs::path& file) {
     return parseUnit(file, packages_.front().isProject ? "main" : "");
 }
 
+void ModuleLoader::addMainNatives() {
+    for (auto& file : sourceFiles(packages_.front().root, ".cpp")) {
+        result_.natives.push_back(NativeSource{file, "", 0});
+    }
+}
+
 void ModuleLoader::resolveImports(parser::SourceUnit& unit) { importAll(unit.program, 0); }
 
 void ModuleLoader::loadRootModule() {
@@ -214,6 +220,11 @@ std::string ModuleLoader::load(const Location& location, const std::string& path
         module.files.push_back(std::move(unit));
     }
     chain_.pop_back();
+    if (location.package != kStandard) {
+        for (auto& file : sourceFiles(location.directory, ".cpp")) {
+            result_.natives.push_back(NativeSource{file, id, static_cast<size_t>(location.package)});
+        }
+    }
     result_.modules.push_back(std::move(module));
     return id;
 }

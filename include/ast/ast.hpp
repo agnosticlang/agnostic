@@ -295,7 +295,23 @@ struct Function {
     bool isUnsafe = false;
     std::string module;
     std::string file;
+    bool isExtern = false;
 };
+
+inline std::string nativePrefix(const std::string& module) {
+    std::string out = "agnx_";
+    for (char c : module) {
+        if (c == '_') out += "_1";
+        else if (c == '.') out += "_0";
+        else out += c;
+    }
+    return out + "_2";
+}
+
+inline std::string nativeSymbol(const Function& f) {
+    std::string name = f.module.empty() ? f.name : f.name.substr(f.module.size() + 1);
+    return nativePrefix(f.module) + name;
+}
 
 inline std::string functionKey(const Function& f) {
     return f.receiver ? f.receiver->type + "." + f.name : f.name;

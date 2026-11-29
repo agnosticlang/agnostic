@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
 #include "cli/compile.hpp"
 
+#include "cli/native.hpp"
+
 #include "backend/gcc/backend.hpp"
 #include "backend/llvm/codegen.hpp"
 #include "misc/diagnostic.hpp"
@@ -30,6 +32,11 @@ namespace {
 fs::path executable;
 
 fs::path executableDir() { return executable.parent_path(); }
+
+fs::path findNativeHeaders(const fs::path& exeDir) {
+    fs::path installed = exeDir.parent_path() / "share" / "agnostic" / "include";
+    return fs::exists(installed) ? installed : fs::path(AGNOSTIC_SOURCE_NATIVE_DIR);
+}
 
 fs::path findRuntimeLib(const fs::path& exeDir, const std::string& buildRelPath, const std::string& fileName) {
     fs::path installed = exeDir.parent_path() / "lib" / "agnostic" / fileName;
@@ -119,13 +126,16 @@ int compile(const CompileRequest& request) {
     ModuleLoader loader(request.packages, findStdlib(exeDir));
     std::vector<agn::parser::SourceUnit> mainUnits;
     std::map<std::string, SourceFile> sources;
+    std::vector<NativeSource> natives;
     agn::ast::Program program;
     try {
         for (auto& file : request.mainFiles) mainUnits.push_back(loader.loadMainFile(file));
         for (auto& unit : mainUnits) loader.resolveImports(unit);
         if (library) loader.loadRootModule();
+        else if (request.packages.front().isProject) loader.addMainNatives();
         auto loaded = loader.take();
         sources = std::move(loaded.sources);
+        natives = std::move(loaded.natives);
         auto unresolved = agn::parser::resolveModules(mainUnits, loaded.modules, program);
         if (!unresolved.empty()) {
             reportErrors("name resolution failed", unresolved, sources);
@@ -180,6 +190,11 @@ int compile(const CompileRequest& request) {
             return 1;
         }
     }
+    if (compileOnly && !natives.empty()) {
+        std::cerr << "error: '-c' cannot be used with modules that contain C++\n";
+        return 1;
+    }
+    auto nativeObjects = compileNative(natives, request.packages, targetOs, findNativeHeaders(exeDir), work.path);
     std::string codegenError;
     if (backend == "gcc") {
         agn::backend::gcc::GccBackend codegen(checker, fs::path(sourceFile).filename().string());
@@ -224,9 +239,12 @@ int compile(const CompileRequest& request) {
     if (targetOs == "windows") {
         linkArgs = {"lld-link", "-nologo", "-subsystem:console", "-entry:agn_start", "-nodefaultlib",
                     "-out:" + exePath, objPath};
+        linkArgs.insert(linkArgs.end(), nativeObjects.begin(), nativeObjects.end());
         linkArgs.insert(linkArgs.end(), libs.begin(), libs.end());
     } else {
-        linkArgs = {"cc", "-nostdlib", "-static", "-no-pie", "-e", "_start", "-o", exePath, objPath, "-Wl,--start-group"};
+        linkArgs = {"cc", "-nostdlib", "-static", "-no-pie", "-e", "_start", "-o", exePath, objPath};
+        linkArgs.insert(linkArgs.end(), nativeObjects.begin(), nativeObjects.end());
+        linkArgs.push_back("-Wl,--start-group");
         linkArgs.insert(linkArgs.end(), libs.begin(), libs.end());
         linkArgs.push_back("-Wl,--end-group");
     }

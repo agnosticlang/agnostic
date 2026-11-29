@@ -17,6 +17,13 @@ struct PackageLayout {
     std::filesystem::path root;
     std::map<std::string, size_t> dependencies;
     bool isProject = false;
+    std::vector<std::string> cxxFlags;
+};
+
+struct NativeSource {
+    std::filesystem::path file;
+    std::string moduleId;
+    size_t package = 0;
 };
 
 struct SourceFile {
@@ -28,6 +35,7 @@ struct LoadedModules {
     std::vector<parser::ModuleUnit> modules;
     std::vector<ast::StructDecl> prelude;
     std::map<std::string, SourceFile> sources;
+    std::vector<NativeSource> natives;
 };
 
 std::string readFile(const std::string& path);
@@ -44,6 +52,7 @@ public:
     parser::SourceUnit loadMainFile(const std::filesystem::path& file);
     void resolveImports(parser::SourceUnit& unit);
     void loadRootModule();
+    void addMainNatives();
     LoadedModules take();
 
 private:

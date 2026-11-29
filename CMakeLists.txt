@@ -51,6 +51,7 @@ install(TARGETS agn_llvm_runtime agn_memory agn_platform_linux
                 agn_llvm_runtime_hurd agn_memory_hurd agn_platform_hurd
         ARCHIVE DESTINATION lib/agnostic)
 install(DIRECTORY stdlib/ DESTINATION share/agnostic/stdlib)
+install(FILES native/agnostic.h DESTINATION share/agnostic/include)
 
 set(CPACK_PACKAGE_NAME "agnostic")
 set(CPACK_PACKAGE_VERSION ${AGNOSTIC_VERSION})

@@ -105,6 +105,7 @@ private:
     void registerFunctionSignature(const std::string& key, const ast::Function& func);
 
     void checkFunctionBody(ast::Function& func, const std::string& key);
+    void checkExternSignature(const ast::Function& func);
     void checkStatement(ast::Statement& stmt);
     void checkBlock(std::vector<ast::Statement>& body);
     void checkComptimeBody(std::vector<ast::Statement>& body);

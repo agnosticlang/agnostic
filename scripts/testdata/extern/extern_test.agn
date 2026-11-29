@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+import "native"
+
+func main() {
+    var text string = ""
+    var i int = 0
+    for i < 20000 {
+        text = native.Join("ab", "cd")
+        i += 1
+    }
+    stdio.PrintlnStr(native.Join(text, "!"))
+    stdio.PrintlnStr(native.Join("", ""))
+    stdio.Println(native.Sum(-100 as i8, 200 as u8, 5 as i32) as int)
+}

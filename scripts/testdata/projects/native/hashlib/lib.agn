@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package hashlib
+
+extern func hash_raw(data string) -> u64
+extern func repeat_raw(data string, count int) -> string
+extern func flags(a i8, b u8, c bool) -> int
+extern func small(a int) -> i8
+extern func fill(p *int, n int)
+extern func avg(a f64, b int, c f64, d i32, e u32, f i64, g int, h f64) -> f64
+extern func yes(a int) -> bool
+
+pub func Hash(data string) -> u64 {
+    unsafe {
+        return hash_raw(data)
+    }
+}
+
+pub func Repeat(data string, count int) -> string {
+    unsafe {
+        return repeat_raw(data, count)
+    }
+}
+
+pub func Check() -> int {
+    var x int = 0
+    unsafe {
+        fill(&x, 21)
+        var r int = flags(-3 as i8, 250 as u8, true) + (small(-5) as int) + x
+        if yes(1) {
+            r += 1000
+        }
+        var m f64 = avg(1.5, 2, 2.5, -3 as i32, 4 as u32, 5, 6, 7.5)
+        if m > 25.4 && m < 25.6 {
+            r += 10000
+        }
+        return r
+    }
+}
