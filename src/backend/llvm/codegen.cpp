@@ -288,7 +288,10 @@ struct Codegen::Impl {
         }
     }
 
-    bool currentBlockTerminated() { return builder.GetInsertBlock()->getTerminator() != nullptr; }
+    bool currentBlockTerminated() {
+        auto* block = builder.GetInsertBlock();
+        return !block->empty() && block->back().isTerminator();
+    }
 
     llvm::FunctionCallee getRtFn(const std::string& name, llvm::FunctionType* ty) {
         return mod->getOrInsertFunction(name, ty);
