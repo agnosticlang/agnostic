@@ -553,6 +553,12 @@ void TypeChecker::checkFunctionBody(ast::Function& func, const std::string& key,
     currentModulePrefix_.clear();
 }
 
+void TypeChecker::checkBlock(std::vector<ast::Statement>& body) {
+    scopeStack_.push_back(ScopeFrame{});
+    for (auto& stmt : body) checkStatement(stmt);
+    scopeStack_.pop_back();
+}
+
 void TypeChecker::checkComptimeBody(std::vector<ast::Statement>& body) {
     if (!comptimeEval_) comptimeEval_ = std::make_unique<ComptimeEvaluator>(*program_, targetOs_, targetArch_, memMode_);
 
@@ -684,14 +690,14 @@ void TypeChecker::checkStatement(ast::Statement& stmt) {
     }
     if (auto* n = std::get_if<ast::IfStmt>(&stmt.node)) {
         expectBool(checkExpression(n->condition), "condition");
-        for (auto& s : n->thenBody) checkStatement(s);
-        if (n->elseBody) for (auto& s : *n->elseBody) checkStatement(s);
+        checkBlock(n->thenBody);
+        if (n->elseBody) checkBlock(*n->elseBody);
         return;
     }
     if (auto* n = std::get_if<ast::ForStmt>(&stmt.node)) {
         if (n->condition) expectBool(checkExpression(*n->condition), "loop condition");
         loopDepth_++;
-        for (auto& s : n->body) checkStatement(s);
+        checkBlock(n->body);
         loopDepth_--;
         return;
     }
@@ -776,9 +782,9 @@ void TypeChecker::checkMatch(ast::Statement& stmt) {
             auto value = checkPattern(pattern, subject);
             if (value && !covered.insert(*value).second) addError("duplicate match pattern");
         }
-        for (auto& s : arm.body) checkStatement(s);
+        checkBlock(arm.body);
     }
-    if (match.elseBody) for (auto& s : *match.elseBody) checkStatement(s);
+    if (match.elseBody) checkBlock(*match.elseBody);
 
     currentLine_ = stmt.line;
     currentColumn_ = stmt.column;

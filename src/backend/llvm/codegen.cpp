@@ -1225,6 +1225,12 @@ struct Codegen::Impl {
         return TypedValue{call, sig.returnType};
     }
 
+    void genBlock(std::vector<ast::Statement>& body) {
+        auto outer = locals;
+        for (auto& stmt : body) genStatement(stmt);
+        locals = std::move(outer);
+    }
+
     void genStatement(ast::Statement& stmt) {
         if (currentBlockTerminated()) return;
         if (auto* n = std::get_if<ast::VarDeclStmt>(&stmt.node)) {
@@ -1313,12 +1319,12 @@ struct Codegen::Impl {
             builder.CreateCondBr(condVal, thenBB, elseBB ? elseBB : endBB);
 
             builder.SetInsertPoint(thenBB);
-            for (auto& s : n->thenBody) genStatement(s);
+            genBlock(n->thenBody);
             if (!currentBlockTerminated()) builder.CreateBr(endBB);
 
             if (elseBB) {
                 builder.SetInsertPoint(elseBB);
-                for (auto& s : *n->elseBody) genStatement(s);
+                genBlock(*n->elseBody);
                 if (!currentBlockTerminated()) builder.CreateBr(endBB);
             }
             builder.SetInsertPoint(endBB);
@@ -1340,7 +1346,7 @@ struct Codegen::Impl {
 
             builder.SetInsertPoint(bodyBB);
             loopStack.push_back({condBB, endBB});
-            for (auto& s : n->body) genStatement(s);
+            genBlock(n->body);
             loopStack.pop_back();
             if (!currentBlockTerminated()) builder.CreateBr(condBB);
 

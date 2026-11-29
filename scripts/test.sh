@@ -250,6 +250,8 @@ expect_mem_fatal arc slice_index_oob "scripts/testdata/slice_index_oob_test.agn"
 expect_mem_fatal arc slice_bounds_oob "scripts/testdata/slice_bounds_oob_test.agn" "fatal error: slice bounds out of range" 2
 expect_freebsd_compile slices "scripts/testdata/slices_test.agn"
 expect_hurd_compile slices "scripts/testdata/slices_test.agn"
+expect_llvm_run block_scope "scripts/testdata/block_scope_test.agn" "$(printf '2\n1\ninner\ninner\n1')"
+expect_gcc_run block_scope "scripts/testdata/block_scope_test.agn" "$(printf '2\n1\ninner\ninner\n1')"
 
 expect_freebsd_compile closures "examples/closures.agn"
 expect_freebsd_compile structs "examples/structs.agn"
@@ -401,5 +403,6 @@ expect_reject enum_unknown_variant "scripts/testdata/reject/enum_unknown_variant
 expect_reject infer_conflict "scripts/testdata/reject/infer_conflict.agn" "conflicting types for 'T': i64 and string"
 expect_reject infer_unbound "scripts/testdata/reject/infer_unbound.agn" "cannot infer type argument 'T' of 'get'"
 expect_reject slice_len_assign "scripts/testdata/reject/slice_len_assign.agn" "field assignment requires a struct type, got []i64"
+expect_reject out_of_scope "scripts/testdata/reject/out_of_scope.agn" "variable 'inner' not declared"
 
 exit $fail

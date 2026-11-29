@@ -85,6 +85,7 @@ private:
 
     void checkFunctionBody(ast::Function& func, const std::string& key, const std::string& modulePrefix = "");
     void checkStatement(ast::Statement& stmt);
+    void checkBlock(std::vector<ast::Statement>& body);
     void checkComptimeBody(std::vector<ast::Statement>& body);
     void checkMatch(ast::Statement& stmt);
     std::optional<int64_t> checkPattern(ast::Expression& pattern, const Type& subject);

@@ -1277,6 +1277,12 @@ struct GccBackend::Impl {
         return TypedValue{materialize(call, gccType(sig.returnType)), sig.returnType};
     }
 
+    void genBlock(std::vector<ast::Statement>& body) {
+        auto outer = locals;
+        for (auto& stmt : body) genStatement(stmt);
+        locals = std::move(outer);
+    }
+
     void genStatement(ast::Statement& stmt) {
         if (blockTerminated) return;
         if (auto* n = std::get_if<ast::VarDeclStmt>(&stmt.node)) {
@@ -1378,12 +1384,12 @@ struct GccBackend::Impl {
             endWithConditional(condVal, thenBB, elseBB ? elseBB : endBB);
 
             switchBlock(thenBB);
-            for (auto& s : n->thenBody) genStatement(s);
+            genBlock(n->thenBody);
             jumpToEnd();
 
             if (elseBB) {
                 switchBlock(elseBB);
-                for (auto& s : *n->elseBody) genStatement(s);
+                genBlock(*n->elseBody);
                 jumpToEnd();
             }
             if (endBB) switchBlock(endBB);
@@ -1405,7 +1411,7 @@ struct GccBackend::Impl {
 
             switchBlock(bodyBB);
             loopStack.push_back({condBB, endBB});
-            for (auto& s : n->body) genStatement(s);
+            genBlock(n->body);
             loopStack.pop_back();
             endWithJump(condBB);
 

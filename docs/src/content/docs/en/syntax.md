@@ -98,6 +98,10 @@ point.x = 6
 *ptr = 6
 ```
 
+### Block scope
+
+A variable is visible from its declaration to the end of the block that declares it. The bodies of `if`, `else`, `for`, and `match` arms are blocks. An inner block can declare a variable with the same name as an outer one, which hides the outer variable until the block ends. A `comptime` block does not open a scope.
+
 ## Operators
 
 Arithmetic: `+`, `-`, `*`, `/`, `%`. Comparison: `==`, `!=`, `<`, `<=`, `>`, `>=`. Logical: `&&`, `||`, `!`. Bitwise: `&`, `|`, `^`, `<<`, `>>`. Cast: `as` (see [Casts](/en/types/#casts)). String concatenation: `++`.
