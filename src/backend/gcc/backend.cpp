@@ -730,14 +730,22 @@ struct GccBackend::Impl {
         std::string key = ast::functionKey(f);
         auto& sig = checker.functions().at(key);
         gcc_jit_function* wrapper = functionTable.at(key);
+        auto isNarrow = [](const Type& type) {
+            return type.kind == TypeKind::I8 || type.kind == TypeKind::U8 || type.kind == TypeKind::Bool;
+        };
         std::vector<gcc_jit_param*> params;
-        for (size_t i = 0; i < sig.params.size(); i++) addParam(params, sig, i);
+        for (auto& [paramName, type] : sig.params) {
+            params.push_back(gcc_jit_context_new_param(ctxt, loc, isNarrow(type) ? i32Ty : gccType(type),
+                                                       paramName.c_str()));
+        }
         auto* external = gcc_jit_context_new_function(ctxt, loc, GCC_JIT_FUNCTION_IMPORTED, fnReturnType(sig),
                                                       ast::nativeSymbol(f).c_str(), int(params.size()),
                                                       params.data(), 0);
         std::vector<gcc_jit_rvalue*> args;
         for (size_t i = 0; i < sig.params.size(); i++) {
-            args.push_back(gcc_jit_param_as_rvalue(gcc_jit_function_get_param(wrapper, int(i) + 1)));
+            auto* arg = gcc_jit_param_as_rvalue(gcc_jit_function_get_param(wrapper, int(i) + 1));
+            if (isNarrow(sig.params[i].second)) arg = gcc_jit_context_new_cast(ctxt, loc, arg, i32Ty);
+            args.push_back(arg);
         }
         auto* call = gcc_jit_context_new_call(ctxt, loc, external, int(args.size()), args.data());
         auto* block = gcc_jit_function_new_block(wrapper, "entry");
