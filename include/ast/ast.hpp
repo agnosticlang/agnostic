@@ -292,6 +292,9 @@ struct StructDecl {
     std::string name;
     std::vector<std::string> typeParams;
     std::vector<Parameter> fields;
+    size_t line = 0;
+    size_t column = 0;
+    std::string module;
 };
 
 struct EnumDecl {

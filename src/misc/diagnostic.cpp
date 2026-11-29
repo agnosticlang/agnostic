@@ -3,6 +3,9 @@
 #include "misc/diagnostic.hpp"
 
 #include <cstdio>
+#include <cstdlib>
+
+#include <unistd.h>
 
 namespace agn::misc {
 
@@ -29,14 +32,20 @@ void CompileError::display() const {
         case ErrorKind::CodeGen: kindStr = "codegen error"; break;
     }
 
-    std::fprintf(stderr, "\x1b[1;31merror\x1b[0m: %s\n", message_.c_str());
-    std::fprintf(stderr, "  \x1b[1;34m-->\x1b[0m %s:%zu:%zu\n", file_.c_str(), line_, column_);
+    bool colored = isatty(STDERR_FILENO) && !std::getenv("NO_COLOR");
+    const char* red = colored ? "\x1b[1;31m" : "";
+    const char* blue = colored ? "\x1b[1;34m" : "";
+    const char* reset = colored ? "\x1b[0m" : "";
+
+    std::fprintf(stderr, "%serror%s: %s\n", red, reset, message_.c_str());
+    std::fprintf(stderr, "  %s-->%s %s:%zu:%zu\n", blue, reset, file_.c_str(), line_, column_);
 
     if (sourceLine_) {
-        std::fprintf(stderr, "\x1b[1;34m%4zu |\x1b[0m\n", line_);
-        std::fprintf(stderr, "\x1b[1;34m     |\x1b[0m %s\n", sourceLine_->c_str());
-        std::string pad(column_ > 0 ? column_ - 1 : 0, ' ');
-        std::fprintf(stderr, "\x1b[1;34m     |\x1b[0m %s\x1b[1;31m^\x1b[0m %s\n", pad.c_str(), kindStr);
+        std::fprintf(stderr, "%s%4zu |%s\n", blue, line_, reset);
+        std::fprintf(stderr, "%s     |%s %s\n", blue, reset, sourceLine_->c_str());
+        std::string pad;
+        for (size_t i = 0; i + 1 < column_ && i < sourceLine_->size(); i++) pad += (*sourceLine_)[i] == '\t' ? '\t' : ' ';
+        std::fprintf(stderr, "%s     |%s %s%s^%s %s\n", blue, reset, pad.c_str(), red, reset, kindStr);
     }
     std::fprintf(stderr, "\n");
 }

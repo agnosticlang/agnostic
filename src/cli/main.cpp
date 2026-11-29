@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -78,10 +79,16 @@ fs::path executableDir(const char* argv0) {
     return self.parent_path();
 }
 
+struct SourceFile {
+    std::string path;
+    std::string text;
+};
+
 struct ModuleLoader {
     fs::path sourceDir;
     fs::path exeDir;
     std::set<std::string> loaded;
+    std::map<std::string, SourceFile> sources;
     std::vector<std::string> chain;
     std::vector<agn::ast::StructDecl> structs;
     std::vector<agn::ast::EnumDecl> enums;
@@ -113,10 +120,14 @@ void loadModules(agn::ast::Program& program, ModuleLoader& loader) {
 
         auto modSource = readFile(file.string());
         auto modProgram = parseSource(modSource, file.string());
+        loader.sources[imp.path] = SourceFile{file.string(), modSource};
         loader.chain.push_back(imp.path);
         loadModules(modProgram, loader);
         loader.chain.pop_back();
-        for (auto& s : modProgram.structs) loader.structs.push_back(std::move(s));
+        for (auto& s : modProgram.structs) {
+            if (s.module.empty()) s.module = imp.path;
+            loader.structs.push_back(std::move(s));
+        }
         for (auto& e : modProgram.enums) loader.enums.push_back(std::move(e));
 
         for (auto& [name, sub] : modProgram.modules) program.modules[name] = std::move(sub);
@@ -130,12 +141,14 @@ void loadModules(agn::ast::Program& program, ModuleLoader& loader) {
 }
 
 void reportErrors(const std::string& summary, const std::vector<agn::parser::TypeError>& errors,
-                  const std::string& sourceFile, const std::string& source) {
+                  const SourceFile& main, const std::map<std::string, SourceFile>& modules) {
     std::cerr << summary << " with " << errors.size() << " error(s):\n";
     for (auto& e : errors) {
-        agn::misc::CompileError err(agn::misc::ErrorKind::Type, e.message + " (in " + e.location + ")", sourceFile,
-                                     e.line, e.column);
-        err.withSourceLine(agn::misc::extractSourceLine(source, e.line));
+        auto module = modules.find(e.module);
+        const SourceFile& file = module == modules.end() ? main : module->second;
+        std::string message = e.location.empty() ? e.message : e.message + " (in " + e.location + ")";
+        agn::misc::CompileError err(agn::misc::ErrorKind::Type, message, file.path, e.line, e.column);
+        err.withSourceLine(agn::misc::extractSourceLine(file.text, e.line));
         err.display();
     }
 }
@@ -216,6 +229,7 @@ int main(int argc, char** argv) {
 
     std::string source = readFile(sourceFile);
     agn::ast::Program program;
+    std::map<std::string, SourceFile> moduleSources;
     try {
         program = parseSource(source, sourceFile);
 
@@ -225,8 +239,9 @@ int main(int argc, char** argv) {
             return 1;
         }
         auto resultProgram = parseSource(readFile(resultFile.string()), resultFile.string());
-        ModuleLoader loader{sourceDir, exeDir, {}, {}, std::move(resultProgram.structs), {}};
+        ModuleLoader loader{sourceDir, exeDir, {}, {}, {}, std::move(resultProgram.structs), {}};
         loadModules(program, loader);
+        moduleSources = std::move(loader.sources);
         for (auto& s : program.structs) loader.structs.push_back(std::move(s));
         program.structs = std::move(loader.structs);
         for (auto& e : loader.enums) program.enums.push_back(std::move(e));
@@ -238,13 +253,13 @@ int main(int argc, char** argv) {
     agn::parser::Monomorphizer monomorphizer(program, targetOs, "x86_64");
     auto monoErrors = monomorphizer.run();
     if (!monoErrors.empty()) {
-        reportErrors("generic instantiation failed", monoErrors, sourceFile, source);
+        reportErrors("generic instantiation failed", monoErrors, {sourceFile, source}, moduleSources);
         return 1;
     }
 
     agn::parser::TypeChecker checker(monomorphizer, targetOs, "x86_64");
     if (!checker.checkProgram(program)) {
-        reportErrors("type checking failed", checker.errors(), sourceFile, source);
+        reportErrors("type checking failed", checker.errors(), {sourceFile, source}, moduleSources);
         return 1;
     }
 

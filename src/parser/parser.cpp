@@ -370,6 +370,8 @@ ast::StructDecl Parser::parseStructDecl() {
     expect(TokenKind::Struct);
     if (current().kind != TokenKind::Identifier) error("expected struct name");
     std::string name = current().text;
+    size_t line = current().line;
+    size_t column = current().column;
     advance();
 
     std::vector<std::string> typeParams;
@@ -405,7 +407,7 @@ ast::StructDecl Parser::parseStructDecl() {
     expect(TokenKind::RightBrace);
     skipNewlines();
 
-    return ast::StructDecl{name, typeParams, fields};
+    return ast::StructDecl{name, typeParams, fields, line, column, ""};
 }
 
 ast::EnumDecl Parser::parseEnumDecl() {

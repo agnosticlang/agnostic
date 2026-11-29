@@ -136,6 +136,9 @@ private:
     void checkConstantIndex(const ast::Expression& index, const Type& array);
     void checkComparison(const ast::BinaryExpr& expr, const Type& l, const Type& r);
     void checkMainSignature(const ast::Function& func);
+    std::string missingFunctionMessage(const std::string& object, const std::string& member,
+                                       const std::optional<Type>& variable, bool objectKnown,
+                                       const std::string& suggestion) const;
 
     struct VarRef {
         int id;

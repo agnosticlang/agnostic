@@ -133,6 +133,15 @@ static bool assignable(const ast::Expression& expr, const Type& from, const Type
     return value && constantFits(*value, to);
 }
 
+static std::string printHint(const std::string& function, const Type& given) {
+    std::string base = function == "stdio.Println" ? "stdio.Println" : "stdio.Print";
+    if (function != "stdio.Println" && function != "stdio.Print") return "";
+    if (given.kind == TypeKind::String) return " (use " + base + "Str)";
+    if (given.kind == TypeKind::F64) return " (use " + base + "Float)";
+    if (given.kind == TypeKind::Bool) return " (use " + base + "Bool)";
+    return "";
+}
+
 static std::string conversionHint(const ast::Expression& expr, const Type& from, const Type& to) {
     auto value = integerConstant(expr);
     if (value && to.isNumeric()) return " (constant " + std::to_string(*value) + " does not fit in " + to.toString() + ")";
@@ -327,6 +336,7 @@ void TypeChecker::checkParameterType(const Type& type, ast::ParamMode mode) {
 }
 
 void TypeChecker::registerStruct(const ast::StructDecl& decl) {
+    currentModulePrefix_ = decl.module;
     std::vector<std::pair<std::string, Type>> fields;
     for (auto& f : decl.fields) {
         currentLine_ = f.line;
@@ -336,6 +346,7 @@ void TypeChecker::registerStruct(const ast::StructDecl& decl) {
         rejectSlice(fields.back().second, "stored in a struct field");
     }
     structs_[decl.name] = std::move(fields);
+    currentModulePrefix_.clear();
 }
 
 bool TypeChecker::structContains(const std::string& outer, const std::string& target,
@@ -535,6 +546,27 @@ void TypeChecker::checkMainSignature(const ast::Function& func) {
     addError("'main' takes no parameters and returns nothing or an int");
 }
 
+std::string TypeChecker::missingFunctionMessage(const std::string& object, const std::string& member,
+                                                const std::optional<Type>& variable, bool objectKnown,
+                                                const std::string& suggestion) const {
+    if (variable && variable->kind == TypeKind::Struct) {
+        return "struct '" + variable->structName + "' has no method '" + member + "'" + suggestion;
+    }
+    if (variable) return "'" + object + "' has type " + variable->toString() + ", which has no methods";
+    if (objectKnown) {
+        for (auto& function : program_->modules.at(object).functions) {
+            if (function.name == member && !function.isExported) {
+                return "'" + member + "' in module '" + object + "' is private, declare it with 'pub'";
+            }
+        }
+        return "module '" + object + "' has no function '" + member + "'" + suggestion;
+    }
+    for (const char* module : {"stdio", "math", "string", "os"}) {
+        if (object == module) return "module '" + object + "' is not imported, add: import \"" + object + "\"";
+    }
+    return "unknown module or variable '" + object + "'" + suggestion;
+}
+
 Type TypeChecker::unifyOperands(ast::BinaryExpr& bin, const Type& l, const Type& r) {
     if (!l.isNumeric() || !r.isNumeric()) return l.kind == TypeKind::Unknown ? r : l;
     if (l == r) return l;
@@ -564,8 +596,7 @@ Type TypeChecker::unifyOperands(ast::BinaryExpr& bin, const Type& l, const Type&
 }
 
 void TypeChecker::addError(const std::string& message) {
-    errors_.push_back(TypeError{message, currentFunction_.empty() ? "global" : currentFunction_,
-                                 currentLine_, currentColumn_});
+    errors_.push_back(TypeError{message, currentFunction_, currentLine_, currentColumn_, currentModulePrefix_});
 }
 
 std::string TypeChecker::didYouMean(const std::string& name, const std::vector<std::string>& candidates) const {
@@ -663,6 +694,9 @@ static ast::Expression emptySlice(const Type& slice);
 bool TypeChecker::checkProgram(ast::Program& program) {
     program_ = &program;
     for (auto& s : program.structs) {
+        currentLine_ = s.line;
+        currentColumn_ = s.column;
+        currentModulePrefix_ = s.module;
         if (namedType(s.name).kind != TypeKind::Unknown && !structs_.count(s.name)) {
             addError("'" + s.name + "' is a built-in type name");
         }
@@ -670,16 +704,19 @@ bool TypeChecker::checkProgram(ast::Program& program) {
             addError("struct '" + s.name + "' declared more than once");
         }
     }
+    currentModulePrefix_.clear();
     registerEnums(program.enums);
     for (auto& s : program.structs) registerStruct(s);
     for (auto& s : program.structs) {
         std::unordered_set<std::string> visited;
-        currentLine_ = s.fields.empty() ? 0 : s.fields.front().line;
-        currentColumn_ = s.fields.empty() ? 0 : s.fields.front().column;
+        currentLine_ = s.line;
+        currentColumn_ = s.column;
+        currentModulePrefix_ = s.module;
         if (structContains(s.name, s.name, visited)) {
-            addError("struct '" + s.name + "' contains itself by value (use a pointer field)");
+            addError("struct '" + s.name + "' contains itself by value (use a Box field)");
         }
     }
+    currentModulePrefix_.clear();
     if (!errors_.empty()) return false;
 
     for (auto& f : program.functions) {
@@ -696,10 +733,12 @@ bool TypeChecker::checkProgram(ast::Program& program) {
     if (!errors_.empty()) return false;
     for (auto& [modName, mod] : program.modules) {
         moduleNames_.push_back(modName);
+        currentModulePrefix_ = modName;
         for (auto& f : mod.functions) {
             if (f.isExported) registerFunctionSignature(ast::functionKey(f, modName), f);
         }
     }
+    currentModulePrefix_.clear();
 
     for (auto& f : program.functions) checkFunctionBody(f, ast::functionKey(f, ""));
     for (auto& [modName, mod] : program.modules) {
@@ -826,7 +865,11 @@ void TypeChecker::checkStatement(ast::Statement& stmt) {
             consume(n->value, exprType);
             reviveVar(n->name);
         }
-        if (!varType) addError("variable '" + n->name + "' not declared" + didYouMean(n->name, visibleVarNames()));
+        if (!varType && functions_.count(n->name)) {
+            addError("'" + n->name + "' is a function and cannot be assigned");
+        } else if (!varType) {
+            addError("variable '" + n->name + "' not declared" + didYouMean(n->name, visibleVarNames()));
+        }
         else if (!assignable(n->value, exprType, *varType)) {
             addError("type mismatch in assignment to '" + n->name + "': expected " + varType->toString() +
                       ", got " + exprType.toString() + conversionHint(n->value, exprType, *varType));
@@ -1459,6 +1502,15 @@ Type TypeChecker::checkExpressionNode(ast::Expression& expr) {
         Type l = checkExpression(*n->left);
         Type r = checkExpression(*n->right);
         if (!isCopyType(l) || !isCopyType(r)) checkOperandAccess({n->left.get(), n->right.get()}, {l, r});
+        if (l.kind == TypeKind::Unknown || r.kind == TypeKind::Unknown) {
+            bool yieldsBool = n->op >= ast::BinaryOp::Equal && n->op <= ast::BinaryOp::GreaterEqual;
+            if (n->op == ast::BinaryOp::And || n->op == ast::BinaryOp::Or) yieldsBool = true;
+            return Type{yieldsBool ? TypeKind::Bool : TypeKind::Unknown};
+        }
+        if (n->op == ast::BinaryOp::Add && (l.kind == TypeKind::String || r.kind == TypeKind::String)) {
+            addError("'+' works on numbers, use '++' to join strings");
+            return Type{TypeKind::String};
+        }
         switch (n->op) {
             case ast::BinaryOp::Add: case ast::BinaryOp::Sub: case ast::BinaryOp::Mul: case ast::BinaryOp::Div:
                 if (n->op == ast::BinaryOp::Div && l.isInteger() && integerConstant(*n->right) == 0) {
@@ -1599,7 +1651,11 @@ Type TypeChecker::checkExpressionNode(ast::Expression& expr) {
             auto candidates = functionNames();
             auto varNames = visibleVarNames();
             candidates.insert(candidates.end(), varNames.begin(), varNames.end());
-            addError("function '" + n->function + "' not declared" + didYouMean(n->function, candidates));
+            if (auto variable = lookupVar(n->function)) {
+                addError("'" + n->function + "' has type " + variable->toString() + " and cannot be called");
+            } else {
+                addError("function '" + n->function + "' not declared" + didYouMean(n->function, candidates));
+            }
         }
         for (auto& a : n->args) checkExpression(a);
         return Type{TypeKind::Unknown};
@@ -1676,7 +1732,7 @@ Type TypeChecker::checkExpressionNode(ast::Expression& expr) {
                 candidates.insert(candidates.end(), varNames.begin(), varNames.end());
                 suggestion = didYouMean(n->object, candidates);
             }
-            addError("function '" + key + "' not declared" + suggestion);
+            addError(missingFunctionMessage(n->object, n->member, localType, objectKnown, suggestion));
             for (auto& a : n->args) checkExpression(a);
             return Type{TypeKind::Unknown};
         }
