@@ -75,6 +75,7 @@ void TypeChecker::consume(ast::Expression& expr, const Type& type) {
     bool isElement = std::get_if<ast::ArrayAccessExpr>(&expr.node) != nullptr;
     if (auto* deref = std::get_if<ast::DerefExpr>(&expr.node)) {
         isElement = std::get_if<ast::ElementPtrExpr>(&deref->operand->node) != nullptr;
+        if (!isElement) addError("cannot move a value out through a raw pointer (use clone or replace)");
     }
     if (isElement || std::get_if<ast::FieldAccessExpr>(&expr.node)) {
         addError("cannot move a " + std::string(isElement ? "element" : "field") +

@@ -95,7 +95,9 @@ func main() {
     put(mut bytes[:], 3, 200)
     stdio.Println(byteAt(bytes[:], 3))
     var ptr *int = &arr[2]
-    *ptr = 55
+    unsafe {
+        *ptr = 55
+    }
     stdio.Println(arr[2])
     stdio.Println(probe(arr[:], arr[1:4]))
     describe(arr[:])

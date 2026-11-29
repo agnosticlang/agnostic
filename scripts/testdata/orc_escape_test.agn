@@ -25,7 +25,9 @@ func makeLabel(n int) Labeled {
 }
 
 func fill(p *string, n int) {
-    *p = "filled-$(n)"
+    unsafe {
+        *p = "filled-$(n)"
+    }
 }
 
 func fillLocal() int {

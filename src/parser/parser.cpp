@@ -274,7 +274,8 @@ std::vector<ast::Expression> Parser::parseArgList() {
     std::vector<ast::Expression> args;
     while (current().kind != TokenKind::RightParen) {
         bool isMut = isWord(0, "mut");
-        if ((isMut || isWord(0, "own")) && peek(1).kind == TokenKind::Identifier) {
+        if ((isMut || isWord(0, "own")) &&
+            (peek(1).kind == TokenKind::Identifier || peek(1).kind == TokenKind::Star)) {
             advance();
             auto mode = isMut ? ast::ParamMode::Mut : ast::ParamMode::Own;
             args.push_back(ast::Expression{ast::ArgModeExpr{mode, box(parseExpression())}});
@@ -315,6 +316,8 @@ ast::Function Parser::parseFunction() {
         advance();
         isPub = true;
     }
+    bool isUnsafe = isWord(0, "unsafe") && peek(1).kind == TokenKind::Func;
+    if (isUnsafe) advance();
     expect(TokenKind::Func);
 
     std::optional<ast::Parameter> receiver;
@@ -357,6 +360,7 @@ ast::Function Parser::parseFunction() {
     func.returnType = returnType;
     func.body = std::move(body);
     func.isExported = isExported;
+    func.isUnsafe = isUnsafe;
     func.line = line;
     func.column = column;
     return func;
@@ -461,6 +465,11 @@ ast::Statement Parser::parseStatementBody() {
         case TokenKind::Identifier: {
             if (startsConstDecl(0)) return ast::Statement{parseConstDecl()};
             if (startsMatch()) return parseMatch();
+            if (isWord(0, "unsafe") && peek(1).kind == TokenKind::LeftBrace) {
+                advance();
+                advance();
+                return ast::Statement{ast::UnsafeStmt{parseBlock()}};
+            }
             if (peek(1).kind == TokenKind::Assign || peek(1).kind == TokenKind::LBracket) {
                 return parseAssignmentLike();
             }

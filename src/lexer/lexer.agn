@@ -205,8 +205,10 @@ func readStringLiteral(source string, pos int) TokenInfo {
         i = i + 1
     }
     out[outLen] = 0
-    var stackText string = &out
-    var text string = string.concat(stackText, "")
+    var text string = ""
+    unsafe {
+        text = &out as string
+    }
     return TokenInfo{kind: 16, end: i, number: 0, floatValue: 0.0, text: text}
 }
 

@@ -101,10 +101,6 @@ bool Type::canAssignTo(const Type& other) const {
         *pointee->elementType == *other.pointee) {
         return true;
     }
-    if (kind == TypeKind::Ptr && other.kind == TypeKind::String) {
-        const Type& byte = pointee->kind == TypeKind::Array ? *pointee->elementType : *pointee;
-        if (byte.kind == TypeKind::I8 || byte.kind == TypeKind::U8) return true;
-    }
     if (kind == TypeKind::Unknown || other.kind == TypeKind::Unknown) return true;
     return false;
 }
@@ -367,6 +363,7 @@ void TypeChecker::registerFunctionSignature(const std::string& key, const ast::F
     }
     currentLine_ = func.line;
     currentColumn_ = func.column;
+    sig.isUnsafe = func.isUnsafe;
     sig.returnType = resolveDeclaredType(func.returnType, "for the return value");
     rejectSlice(sig.returnType, "returned");
     functions_[key] = std::move(sig);
@@ -431,6 +428,14 @@ static std::string placeRoot(const ast::Expression& expr) {
     return "";
 }
 
+static bool isRawPlace(const ast::Expression& expr) {
+    if (auto* n = std::get_if<ast::DerefExpr>(&expr.node)) {
+        return std::get_if<ast::ElementPtrExpr>(&n->operand->node) == nullptr;
+    }
+    auto* made = std::get_if<ast::MakeSliceExpr>(&expr.node);
+    return made && made->fromPointer;
+}
+
 bool TypeChecker::assignableValue(const ast::Expression& expr, const Type& from, const Type& to) const {
     return assignable(expr, from, to);
 }
@@ -461,11 +466,13 @@ void TypeChecker::checkArgumentMode(ast::Expression& arg, ast::ParamMode mode, c
         addError(what + " is modified by the call, write 'mut' before the argument");
         return;
     }
-    if (root.empty()) {
-        addError(what + " needs a variable, field, or element that can be modified");
-        return;
+    if (!isRawPlace(arg)) {
+        if (root.empty()) {
+            addError(what + " needs a variable, field, or element that can be modified");
+            return;
+        }
+        requireMutable(root, "modify");
     }
-    requireMutable(root, "modify");
     if (type.kind != TypeKind::Unknown && !(type == paramType)) {
         addError(what + " is 'mut', its type must be exactly " + paramType.toString() + ", got " + type.toString());
     }
@@ -473,6 +480,10 @@ void TypeChecker::checkArgumentMode(ast::Expression& arg, ast::ParamMode mode, c
         ast::Expression address{ast::AddressOfExpr{std::make_unique<ast::Expression>(std::move(arg))}};
         arg = std::move(address);
     }
+}
+
+void TypeChecker::requireUnsafe(const std::string& what) {
+    if (unsafeDepth_ == 0) addError(what + " requires an unsafe block");
 }
 
 void TypeChecker::expectBool(const Type& type, const std::string& what) {
@@ -653,6 +664,7 @@ void TypeChecker::checkFunctionBody(ast::Function& func, const std::string& key,
     scopeStack_.push_back(ScopeFrame{});
     flow_ = FlowState{};
     loops_.clear();
+    unsafeDepth_ = func.isUnsafe ? 1 : 0;
 
     auto& sig = functions_.at(key);
     if (func.receiver) declareParam(func.receiver->name, sig.receiver->second, sig.receiverMode);
@@ -786,7 +798,17 @@ void TypeChecker::checkStatement(ast::Statement& stmt) {
         }
         return;
     }
+    if (auto* n = std::get_if<ast::UnsafeStmt>(&stmt.node)) {
+        std::vector<ast::Statement> body = std::move(n->body);
+        unsafeDepth_++;
+        checkBlock(body);
+        unsafeDepth_--;
+        stmt.node = ast::IfStmt{ast::Expression{ast::BoolExpr{true}}, std::move(body), std::nullopt};
+        return;
+    }
+
     if (auto* n = std::get_if<ast::PointerAssignmentStmt>(&stmt.node)) {
+        requireUnsafe("writing through a raw pointer");
         Type targetType = checkExpression(n->target);
         if (targetType.kind != TypeKind::Ptr && targetType.kind != TypeKind::Unknown) {
             addError("pointer assignment requires a pointer type, got " + targetType.toString());
@@ -1180,26 +1202,37 @@ Type TypeChecker::checkSlice(ast::Expression& expr) {
     }
     useVar(source.name);
     bool fromArray = varType->kind == TypeKind::Array;
-    if (!fromArray && !varType->isSlice()) {
+    bool fromPointer = varType->kind == TypeKind::Ptr;
+    if (fromPointer) {
+        requireUnsafe("building a slice from a raw pointer");
+        if (!source.high) {
+            addError("slicing a pointer needs an upper bound");
+            return Type{TypeKind::Unknown};
+        }
+    }
+    if (!fromArray && !fromPointer && !varType->isSlice()) {
         addError("cannot slice type " + varType->toString());
         return Type{TypeKind::Unknown};
     }
-    Type slice = sliceType(*varType->elementType);
+    Type slice = sliceType(fromPointer ? *varType->pointee : *varType->elementType);
     auto length = [&]() {
         if (fromArray) return numberExpr(static_cast<int64_t>(varType->arraySize));
+        if (fromPointer) return numberExpr(INT64_MAX);
         return fieldOf(source.name, "len");
     };
     std::unique_ptr<ast::Expression> data;
     if (fromArray) {
         auto array = boxed(ast::Expression{ast::IdentifierExpr{source.name}});
         data = boxed(ast::Expression{ast::AddressOfExpr{std::move(array)}});
+    } else if (fromPointer) {
+        data = boxed(ast::Expression{ast::IdentifierExpr{source.name}});
     } else {
         data = fieldOf(source.name, "data");
     }
     auto low = source.low ? std::move(source.low) : numberExpr(0);
     auto high = source.high ? std::move(source.high) : length();
     ast::MakeSliceExpr made{std::move(data), std::move(low), std::move(high), length(),
-                            slice.elementType->toString(), slice.structName};
+                            slice.elementType->toString(), slice.structName, fromPointer};
     expr.node = std::move(made);
     return slice;
 }
@@ -1276,6 +1309,7 @@ Type TypeChecker::checkExpression(ast::Expression& expr) {
         }
         auto it = functions_.find(n->name);
         if (it != functions_.end() && !it->second.receiver) {
+            if (it->second.isUnsafe) addError("unsafe function '" + n->name + "' cannot be used as a value");
             for (size_t i = 0; i < it->second.params.size(); i++) {
                 if (it->second.mode(i) != ast::ParamMode::Read) {
                     addError("function '" + n->name + "' has 'mut' or 'own' parameters and cannot be used as a value yet");
@@ -1394,6 +1428,7 @@ Type TypeChecker::checkExpression(ast::Expression& expr) {
         auto it = functions_.find(resolvedName);
         if (it != functions_.end()) {
             auto& sig = it->second;
+            if (sig.isUnsafe) requireUnsafe("calling unsafe function '" + n->function + "'");
             if (n->args.size() != sig.params.size()) {
                 addError("function '" + n->function + "' expects " + std::to_string(sig.params.size()) +
                           " arguments, got " + std::to_string(n->args.size()));
@@ -1521,6 +1556,7 @@ Type TypeChecker::checkExpression(ast::Expression& expr) {
             return Type{TypeKind::Unknown};
         }
         auto& sig = it->second;
+        if (sig.isUnsafe) requireUnsafe("calling unsafe function '" + key + "'");
         if (isMethod && sig.receiverMode == ast::ParamMode::Mut) requireMutable(n->object, "call a 'mut' method on");
         std::string receiverName = n->object;
         if (n->args.size() != sig.params.size()) {
@@ -1576,6 +1612,7 @@ Type TypeChecker::checkExpression(ast::Expression& expr) {
 
     if (auto* n = std::get_if<ast::DerefExpr>(&expr.node)) {
         Type operand = checkExpression(*n->operand);
+        if (!std::get_if<ast::ElementPtrExpr>(&n->operand->node)) requireUnsafe("reading through a raw pointer");
         if (operand.kind == TypeKind::Ptr) return *operand.pointee;
         addError("cannot dereference non-pointer type " + operand.toString());
         return Type{TypeKind::Unknown};
@@ -1586,6 +1623,14 @@ Type TypeChecker::checkExpression(ast::Expression& expr) {
         Type to = resolveDeclaredType(n->targetType, "in cast");
         if (!from.canCastTo(to)) {
             addError("cannot cast " + from.toString() + " to " + to.toString() + conversionHint(from, to));
+        }
+        bool fromRaw = from.kind == TypeKind::Ptr && to.kind == TypeKind::String;
+        bool toRaw = to.kind == TypeKind::Ptr && !from.canAssignTo(to);
+        if (fromRaw || toRaw) requireUnsafe("casting " + from.toString() + " to " + to.toString());
+        if (fromRaw) {
+            auto bytes = std::move(n->operand);
+            auto empty = std::make_unique<ast::Expression>(ast::Expression{ast::StringExpr{""}});
+            expr.node = ast::BinaryExpr{ast::BinaryOp::Concat, std::move(bytes), std::move(empty)};
         }
         return to;
     }

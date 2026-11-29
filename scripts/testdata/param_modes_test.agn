@@ -84,6 +84,8 @@ func main() {
     set(mut n, 42)
     stdio.Println(n)
     var q *int = &p.y
-    *q = 77
+    unsafe {
+        *q = 77
+    }
     stdio.Println(p.y)
 }

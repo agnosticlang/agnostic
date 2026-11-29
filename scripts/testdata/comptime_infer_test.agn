@@ -40,7 +40,7 @@ func apply(comptime T type, f func(T) T, x T) T {
     return f(x)
 }
 
-func deref(comptime T type, p *T) T {
+unsafe func deref(comptime T type, p *T) T {
     return *p
 }
 
@@ -80,7 +80,9 @@ func main() {
     }
     stdio.Println(apply(inc, 9))
     var n int = 11
-    stdio.Println(deref(&n))
+    unsafe {
+        stdio.Println(deref(&n))
+    }
     stdio.Println(countdown(3))
     stdio.Println(twice(12))
     stdio.PrintlnStr(identity("text"))

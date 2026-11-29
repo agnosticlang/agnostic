@@ -149,6 +149,7 @@ struct MakeSliceExpr {
     std::unique_ptr<Expression> limit;
     std::string elementType;
     std::string sliceType;
+    bool fromPointer = false;
 };
 
 struct ElementPtrExpr {
@@ -220,6 +221,8 @@ struct ExpressionStmt { Expression expr; };
 
 struct ComptimeStmt { std::vector<Statement> body; };
 
+struct UnsafeStmt { std::vector<Statement> body; };
+
 struct BreakStmt {};
 struct ContinueStmt {};
 
@@ -241,7 +244,7 @@ struct Statement {
         VarDeclStmt, ArrayDeclStmt, AssignmentStmt, ArrayAssignmentStmt,
         PointerAssignmentStmt, FieldAssignmentStmt, IfStmt, ForStmt,
         ReturnStmt, ExpressionStmt, ComptimeStmt,
-        BreakStmt, ContinueStmt, ConstDecl, MatchStmt> node;
+        BreakStmt, ContinueStmt, ConstDecl, MatchStmt, UnsafeStmt> node;
     size_t line = 0;
     size_t column = 0;
 };
@@ -255,6 +258,7 @@ struct Function {
     bool isExported = false;
     size_t line = 0;
     size_t column = 0;
+    bool isUnsafe = false;
 };
 
 inline std::string functionKey(const Function& f, const std::string& modulePrefix) {

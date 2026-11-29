@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+unsafe func first(p *int) int {
+    return *p
+}
+
+func add(s mut []int, n int) {
+    var i int = 0
+    for i < s.len {
+        s[i] = s[i] + n
+        i = i + 1
+    }
+}
+
+func main() {
+    var arr [4]int
+    var p *int = &arr
+    unsafe {
+        *p = 5
+        stdio.Println(first(p))
+        add(mut p[0:3], 2)
+    }
+    stdio.Println(arr[0] * 100 + arr[2] * 10 + arr[3])
+
+    var bytes [3]u8
+    bytes[0] = 111
+    bytes[1] = 107
+    var text string = ""
+    unsafe {
+        text = &bytes as string
+    }
+    bytes[0] = 120
+    stdio.PrintlnStr(text)
+}

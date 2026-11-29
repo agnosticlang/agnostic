@@ -31,17 +31,21 @@ There is no `char` type; a byte read from a string index or `stdio.ReadChar` is 
 
 ## Pointers
 
-`&x` takes the address of `x`. A pointer type is written `*T`, and `*p` reads or writes the value it points to:
+`&x` takes the address of `x`. A pointer type is written `*T`, and `*p` reads or writes the value it points to. Reading and writing through a pointer requires [`unsafe`](/en/ownership/#unsafe):
 
 ```agn
 func set(p *int, v int) {
-    *p = v
+    unsafe {
+        *p = v
+    }
 }
 
 func main() {
     var x int = 5
     var p *int = &x
-    *p = 99
+    unsafe {
+        *p = 99
+    }
     set(&x, 7)
 }
 ```
@@ -91,9 +95,10 @@ var addr u64 = &big as u64
 | integer | `f64` | the nearest `f64` value |
 | `f64` | integer | truncated toward zero; the value must fit in the target type |
 | `bool` | integer | `0` or `1` |
-| pointer or `string` | pointer or `string` | the same address with the new type |
+| pointer or `string` | pointer | the same address with the new type; requires `unsafe` |
+| pointer | `string` | a copy of the bytes up to the first zero byte; requires `unsafe` |
 | pointer | `i64` or `u64` | the address |
-| `i64` or `u64` | pointer | the address |
+| `i64` or `u64` | pointer | the address; requires `unsafe` |
 
 Any other cast is a compile error. There is no cast from a number to `bool`; compare instead (`x != 0`).
 
@@ -105,8 +110,7 @@ A value converts implicitly only in these cases:
 
 - from a numeric type to one that holds every value of it: `i8` to `i32` to `i64`, `u8` to `u32` to `u64`, an unsigned type to a wider signed one (`u8` to `i32`, `u32` to `i64`), and `i8`, `i32`, `u8`, `u32` to `f64`;
 - from an integer literal, or a negated one, to any numeric type that holds its value;
-- from `*[N]T` to `*T`;
-- from `*u8`, `*i8`, `*[N]u8`, or `*[N]i8` to `string`.
+- from `*[N]T` to `*T`.
 
 Any other conversion needs an explicit [cast](#casts) or is a compile error. Narrowing (`i64` to `i8`), changing signedness (`i32` to `u32`), `f64` to an integer, and `i64` or `u64` to `f64` all lose values for some inputs, so they are written with `as`. `bool` and numbers do not convert into each other, and pointers do not convert to or from numbers. The conditions of `if` and `for` and the operands of `!`, `&&`, and `||` must be `bool`. `==` and `!=` need operands of compatible types, and `<`, `<=`, `>`, `>=` need numeric operands.
 

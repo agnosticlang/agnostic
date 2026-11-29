@@ -291,6 +291,8 @@ ast::Statement cloneStmt(const ast::Statement& s) {
                 copy.thenBody = cloneStmts(node.thenBody);
                 if (node.elseBody) copy.elseBody = cloneStmts(*node.elseBody);
                 out.node = std::move(copy);
+            } else if constexpr (std::is_same_v<T, ast::UnsafeStmt>) {
+                out.node = ast::UnsafeStmt{cloneStmts(node.body)};
             } else if constexpr (std::is_same_v<T, ast::ForStmt>) {
                 ast::ForStmt copy;
                 if (node.condition) copy.condition = cloneExpr(*node.condition);
@@ -531,6 +533,8 @@ void rewriteStmt(ast::Statement& s, MonoState& st, const GenSubst& subst) {
                 rewriteExpr(node.condition, st, subst);
                 rewriteBlock(node.thenBody, st, subst);
                 if (node.elseBody) rewriteBlock(*node.elseBody, st, subst);
+            } else if constexpr (std::is_same_v<T, ast::UnsafeStmt>) {
+                rewriteBlock(node.body, st, subst);
             } else if constexpr (std::is_same_v<T, ast::ForStmt>) {
                 if (node.condition) rewriteExpr(*node.condition, st, subst);
                 rewriteBlock(node.body, st, subst);
@@ -710,6 +714,7 @@ std::string instantiateFunction(const ast::Function& tmpl, const std::vector<Gen
     concrete.name = mangled;
     concrete.receiver = tmpl.receiver;
     concrete.isExported = tmpl.isExported;
+    concrete.isUnsafe = tmpl.isUnsafe;
     concrete.line = tmpl.line;
     concrete.column = tmpl.column;
     for (auto& p : tmpl.params) {

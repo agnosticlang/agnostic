@@ -15,12 +15,16 @@ func main() {
 
     var x int = 42
     var addr u64 = &x as u64
-    var p *int = addr as *int
-    stdio.Println(*p)
+    unsafe {
+        var p *int = addr as *int
+        stdio.Println(*p)
+    }
 
     var bytes [3]u8
     bytes[0] = 104
     bytes[1] = 105
     bytes[2] = 0
-    stdio.PrintlnStr(&bytes as string)
+    unsafe {
+        stdio.PrintlnStr(&bytes as string)
+    }
 }

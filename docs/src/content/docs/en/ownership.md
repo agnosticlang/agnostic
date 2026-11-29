@@ -46,3 +46,30 @@ f(mut v, v.count)          // allowed: count is copied before the call
 ```
 
 `swap` is exempt, so `swap(mut a[i], mut a[j])` is allowed.
+
+## unsafe
+
+These operations are allowed only inside an `unsafe` block or an `unsafe func`:
+
+- reading or writing through a raw pointer, `*p`;
+- a cast to a pointer type that changes the type, from an integer, a `string`, or another pointer;
+- a cast from a pointer to `string`, which copies the bytes up to the first zero byte;
+- building a slice from a pointer, `p[low:high]`, where `high` is required and is not checked against the real size;
+- calling an `unsafe func`.
+
+```agn
+unsafe func first(p *int) int {
+    return *p
+}
+
+func main() {
+    var x int = 5
+    unsafe {
+        stdio.Println(first(&x))
+    }
+}
+```
+
+Taking an address with `&x` and storing the pointer are allowed anywhere. Move and exclusive access checks apply inside `unsafe` too. The compiler does not track what a raw pointer points to, so the program is responsible for not using it after the value is gone. An `unsafe func` cannot be used as a function value. A value of a moved type cannot be moved out through a pointer; use `clone` or `replace(mut *p, value)`.
+
+A pointer does not convert to `string` implicitly.

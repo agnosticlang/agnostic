@@ -260,6 +260,8 @@ expect_llvm_run exclusivity "scripts/testdata/exclusivity_test.agn" "$(printf '2
 expect_gcc_run exclusivity "scripts/testdata/exclusivity_test.agn" "$(printf '24\n6\n21')"
 expect_llvm_run closure_capture "scripts/testdata/closure_capture_test.agn" "$(printf '100\n2\n3\n5\n5\n13\n5\nowned\n7\n4')"
 expect_gcc_run closure_capture "scripts/testdata/closure_capture_test.agn" "$(printf '100\n2\n3\n5\n5\n13\n5\nowned\n7\n4')"
+expect_llvm_run unsafe "scripts/testdata/unsafe_test.agn" "$(printf '5\n720\nok')"
+expect_gcc_run unsafe "scripts/testdata/unsafe_test.agn" "$(printf '5\n720\nok')"
 
 expect_freebsd_compile closures "examples/closures.agn"
 expect_freebsd_compile structs "examples/structs.agn"
@@ -439,5 +441,14 @@ expect_reject closure_moves_capture "scripts/testdata/reject/closure_moves_captu
 expect_reject closure_escapes "scripts/testdata/reject/closure_escapes.agn" "cannot move 'f': the function does not own this parameter"
 expect_reject closure_captures_slice "scripts/testdata/reject/closure_captures_slice.agn" "cannot capture slice 's'"
 expect_reject closure_captures_borrow "scripts/testdata/reject/closure_captures_borrow.agn" "cannot move 's': the function does not own this parameter"
+expect_reject unsafe_read "scripts/testdata/reject/unsafe_read.agn" "reading through a raw pointer requires an unsafe block"
+expect_reject unsafe_write "scripts/testdata/reject/unsafe_write.agn" "writing through a raw pointer requires an unsafe block"
+expect_reject unsafe_cast "scripts/testdata/reject/unsafe_cast.agn" "casting u64 to *i64 requires an unsafe block"
+expect_reject unsafe_slice "scripts/testdata/reject/unsafe_slice.agn" "building a slice from a raw pointer requires an unsafe block"
+expect_reject unsafe_call "scripts/testdata/reject/unsafe_call.agn" "calling unsafe function 'danger' requires an unsafe block"
+expect_reject unsafe_value "scripts/testdata/reject/unsafe_value.agn" "unsafe function 'danger' cannot be used as a value"
+expect_reject unsafe_implicit_string "scripts/testdata/reject/unsafe_implicit_string.agn" "type mismatch in variable 's'"
+expect_reject unsafe_deref_move "scripts/testdata/reject/unsafe_deref_move.agn" "cannot move a value out through a raw pointer"
+expect_reject unsafe_keeps_moves "scripts/testdata/reject/unsafe_keeps_moves.agn" "use of moved value 'a'"
 
 exit $fail

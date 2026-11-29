@@ -48,6 +48,7 @@ struct FunctionSignature {
     Type returnType;
     std::vector<ast::ParamMode> modes;
     ast::ParamMode receiverMode = ast::ParamMode::Read;
+    bool isUnsafe = false;
 
     ast::ParamMode mode(size_t i) const { return i < modes.size() ? modes[i] : ast::ParamMode::Read; }
     bool passedByReference(size_t i) const {
@@ -118,6 +119,8 @@ private:
                            const std::string& what);
 
     Type sliceType(const Type& element);
+    void requireUnsafe(const std::string& what);
+    int unsafeDepth_ = 0;
     void rejectSlice(const Type& type, const std::string& what);
     void checkParameterType(const Type& type, ast::ParamMode mode);
     Type checkIndex(ast::Expression& expr);
