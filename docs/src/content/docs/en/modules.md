@@ -33,11 +33,11 @@ A function defined in a module file can call a sibling function in that same fil
 
 ```agn
 // inside string.agn
-pub fn is_empty(s string) int {
+pub fn is_empty(s string) bool {
     if len(s) == 0 {
-        return 1
+        return true
     }
-    return 0
+    return false
 }
 ```
 
