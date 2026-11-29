@@ -215,7 +215,7 @@ enum Color {
 }
 ```
 
-An enum is a distinct type with named variants, written as `Color.Red`. Variants can be separated by commas or newlines. The zero value is the first variant. Values of the same enum can be compared with `==` and `!=`. `c as int` gives the position of the variant, starting at 0. There is no conversion from an integer to an enum. Enums declared in a module are visible to the whole program under their own names.
+An enum is a distinct type with named variants, written as `Color.Red`. Variants can be separated by commas or newlines. The zero value is the first variant. Values of the same enum can be compared with `==` and `!=`. `c as int` gives the position of the variant, starting at 0. There is no conversion from an integer to an enum. An enum of another module is written as `module.Color.Red` and must be declared `pub enum`.
 
 Use [`match`](/en/control-flow/#match) to branch on an enum.
 

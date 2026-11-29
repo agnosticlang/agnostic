@@ -1,74 +1,88 @@
 ---
 title: Modules
-description: import, module resolution, and calling functions across modules.
+description: Folders, imports, visibility, and module resolution.
 ---
+
+## Modules are folders
+
+A module is a folder. All `.agn` files directly in it form the module, and each of them declares `package` with the name of the folder. Subfolders are separate modules.
+
+```
+app/
+  main.agn          package main
+  geo/
+    point.agn       package geo
+    area.agn        package geo
+    solid/
+      cube.agn      package solid
+```
 
 ## Importing
 
 ```agn
 import "stdio"
-import "math"
+import "geo/solid"
 ```
 
-`import "name"` looks for `name.agn`, searched in this order: the directory of the source file being compiled, then a `stdlib/` directory next to the compiler binary, then `../share/agnostic/stdlib/` relative to the compiler binary (the layout used by installed packages), then the `stdlib/` directory of the source tree the compiler was built from (for a compiler run straight out of its build directory). The first match wins. The lookup does not depend on the current working directory.
+`import "path"` looks for the folder `path` in the directory of the source file being compiled, and in the standard library. Every module is looked up from that directory, whichever file imports it. The lookup does not depend on the current working directory. A path consists of names separated by `/`. If both the project and the standard library have the folder, compilation stops with an error.
 
-## Calling into a module
+The standard library is taken from the first of these that exists: `stdlib/` next to the compiler binary, `../share/agnostic/stdlib/` relative to it (the layout of installed packages), and `stdlib/` of the source tree the compiler was built from.
 
-Every function called from outside its own file needs the `pub` modifier (see [Syntax](/en/syntax/)); a function without it is invisible to importers and is not even type-checked when the file that defines it is loaded as a module. Call an imported function with `module.FunctionName(...)`:
+Code refers to an imported module by the last part of its path. `as` gives it another name, which is needed when two imports end with the same name:
 
 ```agn
-package main
-
-import "math"
-import "stdio"
-
-func main() {
-    stdio.Println(math.Max(3, 7))
-}
+import "geo/solid"            // solid.Cube
+import "shapes/solid" as flat  // flat.Square
 ```
 
-## Structs and methods
+An import applies only to the file it is written in. Importing a module does not make the modules it imports visible.
 
-Every struct declared in an imported module, generic ones included, is visible to the whole program under its own name, without a module prefix and without `pub`. Declaring two structs with the same name anywhere in the program is an error. A method declared in a module needs `pub` (or a capitalized name), like any module function.
+## Using a module
+
+Functions, constants, and types of a module are written with the module name: `geo.Origin()`, `geo.ORIGIN`, `geo.Point`, `geo.Color.Red`. This includes struct literals, type arguments, and `match` patterns.
 
 ```agn
-// geo.agn
+// geo/point.agn
 package geo
 
-struct Point {
+pub struct Point {
     x int
     y int
 }
 
-pub func (p Point) Sum() int {
+pub func Origin() -> Point {
+    return Point{x: 0, y: 0}
+}
+
+pub func (p Point) Sum() -> int {
     return p.x + p.y
 }
 ```
 
 ```agn
+// main.agn
+package main
+
 import "geo"
+import "stdio"
 
 func main() {
-    var p Point = Point{x: 2, y: 3}
-    var total int = p.Sum()
+    var p geo.Point = geo.Point{x: 2, y: 3}
+    stdio.Println(p.Sum() + geo.Origin().Sum())
 }
 ```
 
-## Calling within the same module
+## Visibility
 
-A function defined in a module file can call a sibling function in that same file by its bare name, with no module prefix:
+- Types are visible to other modules only if declared `pub`: `pub struct`, `pub enum`.
+- Functions, methods, and constants are visible if declared `pub` or their name starts with a capital letter.
+- All fields and enum variants of a visible type are visible.
 
-```agn
-// inside string.agn
-pub fn is_empty(s string) bool {
-    if len(s) == 0 {
-        return true
-    }
-    return false
-}
-```
+Everything is visible inside its own module, in all of its files, and is written without a prefix. Two modules can declare the same names.
 
-`len` here resolves to `string.len` because both functions are declared in the same file. This resolution is based on the file the call is written in, not on `pub`: an unexported helper cannot be called this way either, because it was never compiled in the first place.
+A method must be declared in the module of its type. A module cannot use declarations of `package main`.
+
+`Option` and `Result` are built in and need no import or prefix.
 
 ## Import cycles
 
@@ -76,4 +90,4 @@ Modules must not import each other in a cycle. The compiler stops with `error: i
 
 ## package main
 
-`package main` is not itself a module other code imports; it is the entry point compiled directly, and it does not need `pub` on any of its functions.
+`package main` is the program being compiled. It is a single file, and `pub` is not needed in it.

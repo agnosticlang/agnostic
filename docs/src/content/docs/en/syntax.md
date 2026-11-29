@@ -60,7 +60,7 @@ pub fn Max(a int, b int) int {
 }
 ```
 
-A module function without `pub` is not type-checked or compiled at all when the module is imported. `pub` has no effect on functions in `package main` itself.
+A function whose name starts with a capital letter is also visible. Types need `pub`: see [Modules](/en/modules/#visibility). `pub` has no effect in `package main`.
 
 ## Constants
 

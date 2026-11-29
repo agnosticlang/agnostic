@@ -160,5 +160,3 @@ func (c mut Counter) add(comptime N int, x int) int {
 
 c.add(3, 5)
 ```
-
-Not supported yet: `comptime` parameters on functions and methods declared in imported modules.
