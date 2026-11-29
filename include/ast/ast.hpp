@@ -43,6 +43,7 @@ struct Parameter {
 
 struct Expression;
 struct Statement;
+struct FieldInit;
 
 struct TemplateLiteralPart { std::string text; };
 struct TemplateExprPart {
@@ -128,7 +129,7 @@ struct FunctionLiteralExpr {
 
 struct StructLiteralExpr {
     std::string structName;
-    std::vector<std::pair<std::string, Expression>> fields;
+    std::vector<FieldInit> fields;
 };
 
 struct ArgModeExpr {
@@ -203,6 +204,11 @@ struct Expression {
         BinaryExpr, UnaryExpr, CallExpr, MethodCallExpr, ArrayAccessExpr,
         StringIndexExpr, AddressOfExpr, DerefExpr, FieldAccessExpr,
         FunctionLiteralExpr, StructLiteralExpr, CastExpr, SliceExpr, MakeSliceExpr, ElementPtrExpr, ArgModeExpr, ReplaceExpr, SwapExpr, TempExpr, MoveExpr, BoxExpr, UnboxExpr, ArrayLiteralExpr, VecOpExpr> node;
+};
+
+struct FieldInit {
+    std::string name;
+    Expression value;
 };
 
 struct VarDeclStmt {

@@ -244,7 +244,7 @@ ast::Expression cloneExpr(const ast::Expression& e) {
             } else if constexpr (std::is_same_v<T, ast::StructLiteralExpr>) {
                 ast::StructLiteralExpr copy;
                 copy.structName = node.structName;
-                for (auto& [fname, fexpr] : node.fields) copy.fields.emplace_back(fname, cloneExpr(fexpr));
+                for (auto& [fname, fexpr] : node.fields) copy.fields.push_back({fname, cloneExpr(fexpr)});
                 out.node = std::move(copy);
             }
         },

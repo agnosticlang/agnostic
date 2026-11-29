@@ -1109,14 +1109,14 @@ ast::Expression Parser::parsePostfix(ast::Expression expr) {
 ast::Expression Parser::parseStructLiteral(const std::string& name) {
     expect(TokenKind::LeftBrace);
     skipNewlines();
-    std::vector<std::pair<std::string, ast::Expression>> fields;
+    std::vector<ast::FieldInit> fields;
     while (current().kind != TokenKind::RightBrace) {
         if (current().kind != TokenKind::Identifier) error("expected field name in struct literal");
         std::string fieldName = current().text;
         advance();
         expect(TokenKind::Colon);
         ast::Expression fieldValue = parseExpression();
-        fields.emplace_back(fieldName, std::move(fieldValue));
+        fields.push_back({fieldName, std::move(fieldValue)});
         if (current().kind == TokenKind::Comma) advance();
         skipNewlines();
     }

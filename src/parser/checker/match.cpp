@@ -51,7 +51,7 @@ Type TypeChecker::constructVariant(ast::Expression& expr, const std::string& nam
     }
     ast::StructLiteralExpr literal;
     literal.structName = name;
-    literal.fields.emplace_back("tag", ast::Expression{ast::NumberExpr{static_cast<int64_t>(index)}});
+    literal.fields.push_back({"tag", ast::Expression{ast::NumberExpr{static_cast<int64_t>(index)}}});
     for (size_t i = 0; i < arguments.size(); i++) {
         std::string field = variant + "_" + std::to_string(i);
         Type expected;
@@ -68,7 +68,7 @@ Type TypeChecker::constructVariant(ast::Expression& expr, const std::string& nam
                       given.toString() + conversionHint(arguments[i], given, expected));
         }
         consume(arguments[i], given);
-        literal.fields.emplace_back(field, std::move(arguments[i]));
+        literal.fields.push_back({field, std::move(arguments[i])});
     }
     expr.node = std::move(literal);
     return result;

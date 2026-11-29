@@ -9,7 +9,7 @@ namespace agn::pkg::toml {
 
 const Value* Value::find(const std::string& key) const {
     for (auto& entry : entries) {
-        if (entry.first == key) return &entry.second;
+        if (entry.key == key) return &entry.value;
     }
     return nullptr;
 }
@@ -32,7 +32,7 @@ constexpr int kMaxDepth = 32;
 
 Value* findEntry(Value& table, const std::string& key) {
     for (auto& entry : table.entries) {
-        if (entry.first == key) return &entry.second;
+        if (entry.key == key) return &entry.value;
     }
     return nullptr;
 }
@@ -59,7 +59,7 @@ public:
                 Value parsed = value(0);
                 parsed.line = line;
                 if (findEntry(*current, key)) fail("key '" + key + "' is set twice");
-                current->entries.emplace_back(key, std::move(parsed));
+                current->entries.push_back({key, std::move(parsed)});
             }
             endOfLine();
         }
@@ -158,8 +158,8 @@ private:
                 Value created;
                 created.kind = last && isArray ? Kind::Array : Kind::Table;
                 created.line = line_;
-                table->entries.emplace_back(path[i], std::move(created));
-                next = &table->entries.back().second;
+                table->entries.push_back({path[i], std::move(created)});
+                next = &table->entries.back().value;
             }
             if (last && isArray) {
                 if (next->kind != Kind::Array) fail("'" + path[i] + "' is not an array of tables");
@@ -263,7 +263,7 @@ private:
                 skipSpaces();
                 if (out.find(name)) fail("key '" + name + "' is set twice");
                 Value item = value(depth + 1);
-                out.entries.emplace_back(name, std::move(item));
+                out.entries.push_back({name, std::move(item)});
                 skipSpaces();
                 if (peek() != ',') break;
                 take();

@@ -244,7 +244,7 @@ Type TypeChecker::lowerClone(ast::Expression& expr, const Type& type) {
                          fieldType.toString());
                 return type;
             }
-            copy.fields.emplace_back(fieldName, std::move(value));
+            copy.fields.push_back({fieldName, std::move(value)});
         }
         expr.node = std::move(copy);
         return type;

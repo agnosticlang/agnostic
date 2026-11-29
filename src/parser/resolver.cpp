@@ -417,7 +417,7 @@ private:
             scopes_.pop_back();
         } else if (auto* n = std::get_if<ast::StructLiteralExpr>(&e.node)) {
             n->structName = type(n->structName);
-            for (auto& field : n->fields) expression(field.second);
+            for (auto& field : n->fields) expression(field.value);
         }
     }
 };
