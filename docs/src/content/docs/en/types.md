@@ -94,6 +94,34 @@ Indexing is checked. A constant index outside the array is a compile error. Any 
 
 See [Structs](/en/structs/).
 
+## Vec
+
+`Vec<T>` is a growable array that owns its elements. A `Vec<T>` declared without a value is empty. It is a moved type, and its elements are freed with it.
+
+```agn
+var names Vec<string>        // empty
+names.push("a")
+names.push("b")
+names[0] = "c"
+var last string = names.pop()
+var first string = names.remove(0)
+var count int = names.len
+names.clear()
+```
+
+- `v.len` is the number of elements.
+- `v.push(value)` adds an element to the end; a moved value is moved in.
+- `v.pop()` removes the last element and returns it. On an empty `Vec` it stops the program with `fatal error: pop from an empty Vec`.
+- `v.remove(i)` removes the element at `i`, shifts the rest, and returns it.
+- `v.clear()` removes all elements.
+- `v[i]` reads or assigns an element. Indexes are checked, as for [arrays](#arrays). A moved element cannot be moved out through an index; use `clone`, `replace`, `pop`, or `remove`.
+- `v[low:high]` passes a part of the `Vec` as a [slice](#slices).
+- `clone(v)` copies a `Vec` whose elements are copied types.
+
+One call or expression cannot use an element or a slice of a `Vec` and also modify that `Vec`, and the index in `v[i][j]` cannot modify `v`. These are compile errors, because growing a `Vec` moves its elements in memory.
+
+If the program declares its own generic struct named `Vec`, type names refer to it.
+
 ## Box
 
 `Box<T>` owns one value of type `T` on the heap. `box(value)` makes it; a value of a moved type is moved into the box. A `Box<T>` declared without a value is empty. A box is a moved type, and its value is freed with it.

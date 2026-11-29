@@ -7,7 +7,7 @@ Every value has one owner.
 
 ## Copied and moved types
 
-Integers, floats, `bool`, enums, raw pointers, and slices are copied. `string`, function values, and [`Box<T>`](/en/types/#box) are moved. A struct or array is copied if all its parts are copied, and moved otherwise.
+Integers, floats, `bool`, enums, raw pointers, and slices are copied. `string`, function values, [`Vec<T>`](/en/types/#vec), and [`Box<T>`](/en/types/#box) are moved. A struct or array is copied if all its parts are copied, and moved otherwise.
 
 ## Moves
 

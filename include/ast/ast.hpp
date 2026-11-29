@@ -178,6 +178,16 @@ struct MakeSliceExpr {
     std::string sliceType;
     bool fromPointer = false;
     bool exclusive = false;
+    std::unique_ptr<Expression> vec;
+    bool toEnd = false;
+};
+
+enum class VecOp { Length, Push, Pop, Remove, Clear, Clone };
+
+struct VecOpExpr {
+    VecOp op;
+    std::unique_ptr<Expression> vec;
+    std::unique_ptr<Expression> argument;
 };
 
 struct ElementPtrExpr {
@@ -192,7 +202,7 @@ struct Expression {
         NumberExpr, FloatExpr, BoolExpr, StringExpr, TemplateStringExpr, IdentifierExpr,
         BinaryExpr, UnaryExpr, CallExpr, MethodCallExpr, ArrayAccessExpr,
         StringIndexExpr, AddressOfExpr, DerefExpr, FieldAccessExpr,
-        FunctionLiteralExpr, StructLiteralExpr, CastExpr, SliceExpr, MakeSliceExpr, ElementPtrExpr, ArgModeExpr, ReplaceExpr, SwapExpr, TempExpr, MoveExpr, BoxExpr, UnboxExpr, ArrayLiteralExpr> node;
+        FunctionLiteralExpr, StructLiteralExpr, CastExpr, SliceExpr, MakeSliceExpr, ElementPtrExpr, ArgModeExpr, ReplaceExpr, SwapExpr, TempExpr, MoveExpr, BoxExpr, UnboxExpr, ArrayLiteralExpr, VecOpExpr> node;
 };
 
 struct VarDeclStmt {

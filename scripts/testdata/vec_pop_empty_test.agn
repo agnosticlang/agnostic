@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+func main() {
+    var v Vec<int>
+    v.push(1)
+    v.pop()
+    stdio.Println(v.pop())
+}

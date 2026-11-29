@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+struct Row {
+    cells Vec<int>
+}
+
+func (r mut Row) add(n int) {
+    r.cells.push(n)
+}
+
+func main() {
+    var rows Vec<Row>
+    rows[0].add(rows.pop().cells.len)
+}

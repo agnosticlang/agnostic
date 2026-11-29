@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+func clear(v mut Vec<string>) -> int {
+    v.clear()
+    return 0
+}
+
+func main() {
+    var v Vec<string>
+    v.push("a" ++ "b")
+    stdio.Println(v[0][clear(mut v)])
+}

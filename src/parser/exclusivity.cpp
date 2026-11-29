@@ -57,6 +57,11 @@ std::optional<Path> pathOf(const ast::Expression& expr) {
         return path;
     }
     if (auto* n = std::get_if<ast::MakeSliceExpr>(&expr.node)) {
+        if (n->vec) {
+            auto path = pathOf(*n->vec);
+            if (path) path->parts.push_back("[]");
+            return path;
+        }
         auto path = pathOf(*n->data);
         if (!path) return path;
         bool sliceData = !std::get_if<ast::AddressOfExpr>(&n->data->node);
@@ -88,10 +93,16 @@ void collectExclusive(const ast::Expression& expr, std::vector<Path>& out) {
         visit(*n->operand);
     } else if (auto* n = std::get_if<ast::MakeSliceExpr>(&node)) {
         if (n->exclusive) add(pathOf(expr));
+        if (n->vec) visit(*n->vec);
         visit(*n->low);
         visit(*n->high);
     } else if (auto* n = std::get_if<ast::FunctionLiteralExpr>(&node)) {
         for (auto& name : n->capturedVars) add(Path{name, {}});
+    } else if (auto* n = std::get_if<ast::VecOpExpr>(&node)) {
+        bool modifies = n->op != ast::VecOp::Length && n->op != ast::VecOp::Clone;
+        if (modifies) add(pathOf(*n->vec));
+        visit(*n->vec);
+        if (n->argument) visit(*n->argument);
     } else if (auto* n = std::get_if<ast::BoxExpr>(&node)) {
         visit(*n->value);
     } else if (auto* n = std::get_if<ast::UnboxExpr>(&node)) {
@@ -138,6 +149,40 @@ std::string conflictMessage(const Path& a, const Path& b) {
 
 } // namespace
 
+void TypeChecker::checkIndexKeepsContainer(const ast::Expression& container, const ast::Expression& index,
+                                           bool holdsValue) {
+    auto path = pathOf(container);
+    if (!path) return;
+    bool inside = holdsValue;
+    for (auto& part : path->parts) inside = inside || part == "[]" || part == "value";
+    if (!inside) return;
+    std::vector<Path> modified;
+    collectExclusive(index, modified);
+    for (auto& changed : modified) {
+        if (changed.root != path->root) continue;
+        addError("the index modifies the container being indexed, compute it in a variable first");
+        return;
+    }
+}
+
+void TypeChecker::checkSwapKeepsPlaces(const ast::Expression& first, const ast::Expression& second) {
+    const ast::Expression* place = &unwrapped(second);
+    while (place) {
+        if (auto* address = std::get_if<ast::AddressOfExpr>(&place->node)) {
+            place = address->operand.get();
+        } else if (auto* field = std::get_if<ast::FieldAccessExpr>(&place->node)) {
+            place = field->object.get();
+        } else if (auto* element = std::get_if<ast::ArrayAccessExpr>(&place->node)) {
+            if (auto* address = std::get_if<ast::AddressOfExpr>(&first.node)) {
+                checkIndexKeepsContainer(*address->operand, *element->index, false);
+            }
+            place = element->object.get();
+        } else {
+            place = nullptr;
+        }
+    }
+}
+
 void TypeChecker::checkExclusivity(const std::vector<CallAccess>& arguments) {
     std::vector<Access> accesses;
     for (size_t i = 0; i < arguments.size(); i++) {
@@ -168,7 +213,7 @@ void TypeChecker::checkExclusivity(const std::vector<CallAccess>& arguments) {
     for (size_t i = 0; i < arguments.size(); i++) {
         if (!arguments[i].expr) continue;
         const ast::Expression& value = unwrapped(*arguments[i].expr);
-        bool nested = std::get_if<ast::CallExpr>(&value.node) || std::get_if<ast::MethodCallExpr>(&value.node) ||
+        bool nested = std::get_if<ast::CallExpr>(&value.node) || std::get_if<ast::MethodCallExpr>(&value.node) || std::get_if<ast::VecOpExpr>(&value.node) ||
                       std::get_if<ast::BinaryExpr>(&value.node) || std::get_if<ast::StructLiteralExpr>(&value.node) ||
                       std::get_if<ast::TemplateStringExpr>(&value.node);
         if (!nested) continue;

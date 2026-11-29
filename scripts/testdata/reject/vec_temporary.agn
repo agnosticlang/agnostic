@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+func make() -> Vec<int> {
+    var v Vec<int>
+    return v
+}
+
+func main() {
+    make().push(1)
+}

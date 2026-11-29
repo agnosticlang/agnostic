@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+struct Item {
+    name string
+    count int
+}
+
+struct Store {
+    items Vec<Item>
+    tags Vec<string>
+}
+
+struct Tree {
+    value int
+    kids Vec<Tree>
+}
+
+func (s mut Store) add(name string, count int) {
+    s.items.push(Item{name: clone(name), count: count})
+}
+
+func (i mut Item) bump() {
+    i.count += 1
+}
+
+func sum(values []int) -> int {
+    var total int = 0
+    var i int = 0
+    for i < values.len {
+        total += values[i]
+        i += 1
+    }
+    return total
+}
+
+func zero(values mut []int) {
+    values[0] = 0
+}
+
+func numbers(n int) -> Vec<int> {
+    var v Vec<int>
+    var i int = 0
+    for i < n {
+        v.push(i)
+        i += 1
+    }
+    return v
+}
+
+func fill(v mut Vec<string>) {
+    v.push("f" ++ "g")
+}
+
+func take(v own Vec<string>) -> int {
+    return v.len
+}
+
+func total(t Tree) -> int {
+    var result int = t.value
+    var i int = 0
+    for i < t.kids.len {
+        result += total(t.kids[i])
+        i += 1
+    }
+    return result
+}
+
+func main() {
+    var v Vec<int>
+    stdio.Println(v.len + sum(v[:]))
+    v.push(1)
+    v.push(2)
+    v.push(v.len)
+    v.push(v.pop() + 10)
+    stdio.Println(v.len * 1000 + sum(v[:]))
+    v[0] = 100
+    v[1] += 5
+    stdio.Println(v[0] + v[1] + sum(v[1:]) + sum(v[:2]))
+    zero(mut v[:])
+    var copy = clone(v)
+    copy.push(7)
+    stdio.Println(v.len * 100 + copy.len + v[0])
+    stdio.Println(v.remove(1) * 100 + sum(v[:]))
+    v.clear()
+    stdio.Println(v.len)
+
+    var s Store
+    s.add("apple", 2)
+    s.add("pear", 3)
+    s.items[0].bump()
+    s.items[1].count += 10
+    s.items[1].name = s.items[1].name ++ "s"
+    stdio.PrintlnStr("$(s.items[0].name):$(s.items[0].count) $(s.items[1].name):$(s.items[1].count)")
+    var taken Item = s.items.remove(0)
+    var last Item = s.items.pop()
+    stdio.PrintlnStr(taken.name ++ " " ++ last.name)
+    fill(mut s.tags)
+    s.tags.push(taken.name ++ "!")
+    s.tags[0] = s.tags[1] ++ "?"
+    var old string = replace(mut s.tags[1], "z")
+    stdio.PrintlnStr(s.tags[0] ++ old ++ s.tags[1])
+    var blank Vec<string>
+    var moved Vec<string> = replace(mut s.tags, blank)
+    s.tags.push("again")
+    stdio.Println(take(own moved) * 10 + s.tags.len)
+
+    var grid Vec<Vec<int>>
+    grid.push(numbers(3))
+    grid.push(numbers(5))
+    grid[1][4] = grid[0][2] + 40
+    stdio.Println(sum(grid[1][:]) + grid[0].len + numbers(4)[3] + numbers(6).len)
+
+    var root Tree
+    root.value = 1
+    var child Tree
+    child.value = 2
+    var leaf Tree
+    leaf.value = 4
+    child.kids.push(leaf)
+    root.kids.push(child)
+    stdio.Println(total(root))
+
+    var names Vec<string>
+    var round int = 0
+    var checksum int = 0
+    for round < 100000 {
+        names.push("a" ++ "b")
+        names.push("c" ++ "d")
+        names[0] = names[1] ++ "e"
+        names.pop()
+        names.remove(0)
+        var local Vec<Vec<string>>
+        var inner Vec<string>
+        inner.push("g" ++ "h")
+        local.push(inner)
+        local.push(clone_names(2))
+        local.clear()
+        local.push(clone_names(3))
+        checksum += numbers(round % 9).len + clone_names(1).len + names.len
+        round += 1
+    }
+    stdio.Println(checksum)
+}
+
+func clone_names(n int) -> Vec<string> {
+    var out Vec<string>
+    var i int = 0
+    for i < n {
+        out.push("n" ++ "m")
+        i += 1
+    }
+    return out
+}

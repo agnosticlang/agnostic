@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+func two(a string, v mut Vec<string>) {
+    v.clear()
+    stdio.PrintlnStr(a)
+}
+
+func main() {
+    var v Vec<string>
+    v.push("a" ++ "b")
+    two(v[0], mut v)
+}

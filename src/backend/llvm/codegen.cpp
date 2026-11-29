@@ -108,7 +108,7 @@ struct Codegen::Impl {
             case TypeKind::String: return ptrTy;
             case TypeKind::Ptr: return ptrTy;
             case TypeKind::Function: return ptrTy;
-            case TypeKind::Box: return ptrTy;
+            case TypeKind::Box: case TypeKind::Vec: return ptrTy;
             case TypeKind::Struct: {
                 auto it = structTypes.find(t.structName);
                 return it != structTypes.end() ? static_cast<llvm::Type*>(it->second)
@@ -304,7 +304,10 @@ struct Codegen::Impl {
     }
 
     bool needsDrop(const Type& type) {
-        if (type.kind == TypeKind::String || type.kind == TypeKind::Function || type.kind == TypeKind::Box) return true;
+        if (type.kind == TypeKind::String || type.kind == TypeKind::Function || type.kind == TypeKind::Box ||
+            type.kind == TypeKind::Vec) {
+            return true;
+        }
         if (type.kind == TypeKind::Array) return needsDrop(*type.elementType);
         if (type.kind != TypeKind::Struct) return false;
         auto found = checker.structs().find(type.structName);
@@ -341,6 +344,25 @@ struct Codegen::Impl {
             callRuntime("agn_rt_free", {ptrTy}, {builder.CreateLoad(ptrTy, value)});
         } else if (type.kind == TypeKind::Function) {
             callRuntime("agn_rt_drop_closure", {ptrTy}, {builder.CreateLoad(ptrTy, value)});
+        } else if (type.kind == TypeKind::Vec) {
+            auto* vec = builder.CreateLoad(ptrTy, value);
+            if (needsDrop(*type.pointee)) {
+                auto* counter = entryAlloca(i64Ty, "i");
+                builder.CreateStore(llvm::ConstantInt::get(i64Ty, 0), counter);
+                auto* condBB = llvm::BasicBlock::Create(ctx, "cond", fn);
+                auto* bodyBB = llvm::BasicBlock::Create(ctx, "body", fn);
+                auto* endBB = llvm::BasicBlock::Create(ctx, "end", fn);
+                builder.CreateBr(condBB);
+                builder.SetInsertPoint(condBB);
+                auto* index = builder.CreateLoad(i64Ty, counter);
+                builder.CreateCondBr(builder.CreateICmpSLT(index, vecLength(vec)), bodyBB, endBB);
+                builder.SetInsertPoint(bodyBB);
+                emitDrop(vecElement(vec, index, *type.pointee), *type.pointee);
+                builder.CreateStore(builder.CreateAdd(index, llvm::ConstantInt::get(i64Ty, 1)), counter);
+                builder.CreateBr(condBB);
+                builder.SetInsertPoint(endBB);
+            }
+            callRuntime("agn_rt_free", {ptrTy}, {vec});
         } else if (type.kind == TypeKind::Box) {
             auto* box = builder.CreateLoad(ptrTy, value);
             auto* fullBB = llvm::BasicBlock::Create(ctx, "full", fn);
@@ -493,6 +515,58 @@ struct Codegen::Impl {
             }
         }
         temps.clear();
+    }
+
+    llvm::Value* callRtValue(const std::string& name, llvm::Type* result, std::vector<llvm::Type*> paramTys,
+                             std::vector<llvm::Value*> args) {
+        auto* fnTy = llvm::FunctionType::get(result, paramTys, false);
+        return builder.CreateCall(getRtFn(name, fnTy), args);
+    }
+
+    llvm::Value* vecLength(llvm::Value* vec) { return callRtValue("agn_rt_vec_length", i64Ty, {ptrTy}, {vec}); }
+
+    llvm::Value* elementSize(const Type& type) { return llvm::ConstantInt::get(i64Ty, typeSize(type)); }
+
+    llvm::Value* vecElement(llvm::Value* vec, llvm::Value* index, const Type& element) {
+        return callRtValue("agn_rt_vec_at", ptrTy, {ptrTy, i64Ty, i64Ty}, {vec, index, elementSize(element)});
+    }
+
+    TypedValue genVecOp(ast::VecOpExpr& expr) {
+        TypedValue nothing{llvm::ConstantInt::get(i64Ty, 0), Type{TypeKind::Void}};
+        if (expr.op == ast::VecOp::Length) {
+            return TypedValue{vecLength(genExpr(*expr.vec).value), Type{TypeKind::I64}};
+        }
+        if (expr.op == ast::VecOp::Clone) {
+            auto source = genExpr(*expr.vec);
+            auto* copy = callRtValue("agn_rt_vec_clone", ptrTy, {ptrTy, i64Ty},
+                                     {source.value, elementSize(*source.type.pointee)});
+            return TypedValue{copy, source.type};
+        }
+        std::optional<TypedValue> argument;
+        if (expr.argument) argument = genExpr(*expr.argument);
+        auto place = genAddress(*expr.vec);
+        Type vecType = *place.type.pointee;
+        Type element = *vecType.pointee;
+        if (expr.op == ast::VecOp::Push) {
+            auto* value = coerceValue(*argument, element);
+            auto* slot = callRtValue("agn_rt_vec_push", ptrTy, {ptrTy, i64Ty}, {place.value, elementSize(element)});
+            builder.CreateStore(value, slot);
+            return nothing;
+        }
+        if (expr.op == ast::VecOp::Clear) {
+            emitDrop(place.value, vecType);
+            builder.CreateStore(llvm::Constant::getNullValue(ptrTy), place.value);
+            return nothing;
+        }
+        auto* vec = builder.CreateLoad(ptrTy, place.value);
+        if (expr.op == ast::VecOp::Pop) {
+            auto* slot = callRtValue("agn_rt_vec_pop", ptrTy, {ptrTy, i64Ty}, {vec, elementSize(element)});
+            return TypedValue{builder.CreateLoad(llvmType(element), slot), element};
+        }
+        auto* removed = entryAlloca(llvmType(element), "removed");
+        callRuntime("agn_rt_vec_remove", {ptrTy, i64Ty, ptrTy, i64Ty},
+                    {vec, toI64(*argument), removed, elementSize(element)});
+        return TypedValue{builder.CreateLoad(llvmType(element), removed), element};
     }
 
     TypedValue genBox(ast::BoxExpr& expr) {
@@ -1095,6 +1169,11 @@ struct Codegen::Impl {
         if (auto* access = std::get_if<ast::ArrayAccessExpr>(&expr.node)) {
             auto array = genAddress(*access->object);
             Type arrayType = *array.type.pointee;
+            if (arrayType.kind == TypeKind::Vec) {
+                auto* position = toI64(genExpr(*access->index));
+                auto* vec = builder.CreateLoad(ptrTy, array.value);
+                return pointerTo(vecElement(vec, position, *arrayType.pointee), *arrayType.pointee);
+            }
             auto* index = checkedIndex(genExpr(*access->index), arrayType.arraySize);
             auto* element = builder.CreateGEP(llvmType(arrayType), array.value,
                                               {llvm::ConstantInt::get(i64Ty, 0), index});
@@ -1146,10 +1225,23 @@ struct Codegen::Impl {
 
     TypedValue genMakeSlice(ast::MakeSliceExpr& expr) {
         Type element = checker.resolveTypeString(expr.elementType);
-        auto data = genExpr(*expr.data);
-        auto* low = toI64(genExpr(*expr.low));
-        auto* high = toI64(genExpr(*expr.high));
-        auto* limit = toI64(genExpr(*expr.limit));
+        TypedValue data;
+        llvm::Value* low = nullptr;
+        llvm::Value* high = nullptr;
+        llvm::Value* limit = nullptr;
+        if (expr.vec) {
+            low = toI64(genExpr(*expr.low));
+            if (!expr.toEnd) high = toI64(genExpr(*expr.high));
+            auto* vec = genExpr(*expr.vec).value;
+            data.value = callRtValue("agn_rt_vec_data", ptrTy, {ptrTy}, {vec});
+            limit = vecLength(vec);
+            if (expr.toEnd) high = limit;
+        } else {
+            data = genExpr(*expr.data);
+            low = toI64(genExpr(*expr.low));
+            high = toI64(genExpr(*expr.high));
+            limit = toI64(genExpr(*expr.limit));
+        }
         auto* checkTy = llvm::FunctionType::get(llvm::Type::getVoidTy(ctx), {i64Ty, i64Ty, i64Ty}, false);
         builder.CreateCall(getRtFn("agn_rt_check_slice", checkTy), {low, high, limit});
         llvm::Value* slice = llvm::UndefValue::get(structTypes.at(expr.sliceType));
@@ -1161,9 +1253,10 @@ struct Codegen::Impl {
     }
 
     TypedValue genReplace(ast::ReplaceExpr& expr) {
+        auto given = genExpr(*expr.value);
         auto target = genExpr(*expr.target);
         Type type = *target.type.pointee;
-        auto* value = coerceValue(genExpr(*expr.value), type);
+        auto* value = coerceValue(given, type);
         auto* old = builder.CreateLoad(llvmType(type), target.value);
         builder.CreateStore(value, target.value);
         return TypedValue{old, type};
@@ -1182,6 +1275,7 @@ struct Codegen::Impl {
 
     TypedValue genExpr(ast::Expression& expr) {
         if (auto* n = std::get_if<ast::BoxExpr>(&expr.node)) return genBox(*n);
+        if (auto* n = std::get_if<ast::VecOpExpr>(&expr.node)) return genVecOp(*n);
         if (auto* n = std::get_if<ast::UnboxExpr>(&expr.node)) return genUnbox(*n);
         if (auto* n = std::get_if<ast::TempExpr>(&expr.node)) return genTemp(*n);
         if (auto* n = std::get_if<ast::MoveExpr>(&expr.node)) return genMove(*n);

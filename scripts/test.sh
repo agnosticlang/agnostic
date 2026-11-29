@@ -342,6 +342,12 @@ for backend in llvm gcc; do
     expect_limited_run array_large "scripts/testdata/array_large_test.agn" "6" "$backend"
 done
 expect_windows_run arrays "scripts/testdata/arrays_test.agn" "$arrays_output"
+
+vec_output="$(printf '0\n3015\n233\n304\n712\n0\napple:3 pears:13\napple pears\napple!?apple!z\n21\n60\n7\n499996')"
+for backend in llvm gcc; do
+    expect_limited_run vec "scripts/testdata/vec_test.agn" "$vec_output" "$backend" 8192
+done
+expect_windows_run vec "scripts/testdata/vec_test.agn" "$vec_output"
 expect_fatal array_oob "scripts/testdata/array_oob_test.agn" "fatal error: index out of range" 2
 expect_fatal div_zero "scripts/testdata/div_zero_test.agn" "fatal error: division by zero" 2
 expect_fatal div_overflow "scripts/testdata/div_overflow_test.agn" "fatal error: integer overflow in division" 2
@@ -533,4 +539,18 @@ expect_reject array_temporary "scripts/testdata/reject/array_temporary.agn" "can
 expect_reject array_too_large "scripts/testdata/reject/array_too_large.agn" "is too large to copy"
 expect_reject array_field_exclusive "scripts/testdata/reject/array_field_exclusive.agn" "conflicting access"
 expect_reject array_zero_size "scripts/testdata/reject/array_zero_size.agn" "array size must be a positive integer constant"
+expect_fatal vec_pop_empty "scripts/testdata/vec_pop_empty_test.agn" "fatal error: pop from an empty Vec" 2
+expect_fatal vec_oob "scripts/testdata/vec_oob_test.agn" "fatal error: index out of range" 2
+expect_reject vec_read_and_modify "scripts/testdata/reject/vec_read_and_modify.agn" "conflicting access"
+expect_reject vec_receiver_grow "scripts/testdata/reject/vec_receiver_grow.agn" "conflicting access"
+expect_reject vec_template_modify "scripts/testdata/reject/vec_template_modify.agn" "conflicting access"
+expect_reject vec_string_index_modify "scripts/testdata/reject/vec_string_index_modify.agn" "the index modifies the container being indexed"
+expect_reject vec_swap_modify "scripts/testdata/reject/vec_swap_modify.agn" "the index modifies the container being indexed"
+expect_reject vec_readonly "scripts/testdata/reject/vec_readonly.agn" "cannot modify 'v'"
+expect_reject vec_temporary "scripts/testdata/reject/vec_temporary.agn" "'push' needs a Vec stored in a variable"
+expect_reject vec_move_element "scripts/testdata/reject/vec_move_element.agn" "cannot move an element out of its owner"
+expect_reject vec_use_after_move "scripts/testdata/reject/vec_use_after_move.agn" "use of moved value 'v'"
+expect_reject vec_wrong_type "scripts/testdata/reject/vec_wrong_type.agn" "'push' expects a value of type string, got i64"
+expect_reject vec_method "scripts/testdata/reject/vec_method.agn" "a Vec has no method 'add'"
+expect_reject vec_clone_strings "scripts/testdata/reject/vec_clone_strings.agn" "cannot clone a value of type Vec<string>"
 exit $fail

@@ -112,7 +112,7 @@ struct GccBackend::Impl {
             case TypeKind::String: return ptrTy;
             case TypeKind::Ptr: return ptrTy;
             case TypeKind::Function: return ptrTy;
-            case TypeKind::Box: return ptrTy;
+            case TypeKind::Box: case TypeKind::Vec: return ptrTy;
             case TypeKind::Struct: {
                 auto it = structTypes.find(t.structName);
                 return it != structTypes.end() ? gcc_jit_struct_as_type(it->second) : i64Ty;
@@ -196,7 +196,10 @@ struct GccBackend::Impl {
     gcc_jit_rvalue* constI64(long v) { return gcc_jit_context_new_rvalue_from_long(ctxt, i64Ty, v); }
 
     bool needsDrop(const Type& type) {
-        if (type.kind == TypeKind::String || type.kind == TypeKind::Function || type.kind == TypeKind::Box) return true;
+        if (type.kind == TypeKind::String || type.kind == TypeKind::Function || type.kind == TypeKind::Box ||
+            type.kind == TypeKind::Vec) {
+            return true;
+        }
         if (type.kind == TypeKind::Array) return needsDrop(*type.elementType);
         if (type.kind != TypeKind::Struct) return false;
         auto found = checker.structs().find(type.structName);
@@ -254,6 +257,27 @@ struct GccBackend::Impl {
                 callRt("agn_rt_free", voidTy, {ptrTy}, {bitcast(loadFrom(value, ptrTy), ptrTy)});
             } else if (type.kind == TypeKind::Function) {
                 callRt("agn_rt_drop_closure", voidTy, {ptrTy}, {bitcast(loadFrom(value, ptrTy), ptrTy)});
+            } else if (type.kind == TypeKind::Vec) {
+                auto* vec = materialize(loadFrom(value, ptrTy), ptrTy);
+                if (needsDrop(*type.pointee)) {
+                    auto* counter = gcc_jit_function_new_local(curFn, loc, i64Ty, "i");
+                    gcc_jit_block_add_assignment(curBlock, loc, counter, constI64(0));
+                    auto* condBB = gcc_jit_function_new_block(curFn, "cond");
+                    auto* bodyBB = gcc_jit_function_new_block(curFn, "body");
+                    auto* endBB = gcc_jit_function_new_block(curFn, "end");
+                    endWithJump(condBB);
+                    switchBlock(condBB);
+                    auto* length = materialize(vecLength(vec), i64Ty);
+                    auto* more = gcc_jit_context_new_comparison(ctxt, loc, GCC_JIT_COMPARISON_LT,
+                                                                gcc_jit_lvalue_as_rvalue(counter), length);
+                    endWithConditional(more, bodyBB, endBB);
+                    switchBlock(bodyBB);
+                    emitDrop(vecElement(vec, gcc_jit_lvalue_as_rvalue(counter), *type.pointee), *type.pointee);
+                    gcc_jit_block_add_assignment_op(curBlock, loc, counter, GCC_JIT_BINARY_OP_PLUS, constI64(1));
+                    endWithJump(condBB);
+                    switchBlock(endBB);
+                }
+                callRt("agn_rt_free", voidTy, {ptrTy}, {vec});
             } else if (type.kind == TypeKind::Box) {
                 auto* box = materialize(loadFrom(value, ptrTy), ptrTy);
                 auto* fullBB = gcc_jit_function_new_block(curFn, "full");
@@ -419,6 +443,71 @@ struct GccBackend::Impl {
             }
         }
         temps.clear();
+    }
+
+    gcc_jit_rvalue* vecLength(gcc_jit_rvalue* vec) { return callRt("agn_rt_vec_length", i64Ty, {ptrTy}, {vec}); }
+
+    gcc_jit_rvalue* elementSize(const Type& type) { return constI64(long(typeSize(type))); }
+
+    gcc_jit_rvalue* vecElement(gcc_jit_rvalue* vec, gcc_jit_rvalue* index, const Type& element) {
+        auto* address = callRt("agn_rt_vec_at", ptrTy, {ptrTy, i64Ty, i64Ty}, {vec, index, elementSize(element)});
+        return materialize(address, ptrTy);
+    }
+
+    TypedValue loadElement(gcc_jit_rvalue* address, const Type& element) {
+        auto* type = gccType(element);
+        return TypedValue{materialize(loadFrom(address, type), type), element};
+    }
+
+    TypedValue genVecOp(ast::VecOpExpr& expr) {
+        TypedValue nothing{constI64(0), Type{TypeKind::Void}};
+        if (expr.op == ast::VecOp::Length) {
+            auto* vec = materialize(bitcast(genExpr(*expr.vec).value, ptrTy), ptrTy);
+            return TypedValue{materialize(vecLength(vec), i64Ty), Type{TypeKind::I64}};
+        }
+        if (expr.op == ast::VecOp::Clone) {
+            auto source = genExpr(*expr.vec);
+            auto* vec = materialize(bitcast(source.value, ptrTy), ptrTy);
+            auto* copy = callRt("agn_rt_vec_clone", ptrTy, {ptrTy, i64Ty}, {vec, elementSize(*source.type.pointee)});
+            return TypedValue{materialize(copy, ptrTy), source.type};
+        }
+        std::optional<TypedValue> argument;
+        if (expr.argument) {
+            auto value = genExpr(*expr.argument);
+            argument = TypedValue{materialize(value.value, gcc_jit_rvalue_get_type(value.value)), value.type};
+        }
+        auto place = genAddress(*expr.vec);
+        auto* address = materialize(bitcast(place.value, ptrTy), ptrTy);
+        Type vecType = *place.type.pointee;
+        Type element = *vecType.pointee;
+        if (expr.op == ast::VecOp::Push) {
+            auto* value = materialize(coerceValue(*argument, element), gccType(element));
+            auto* slot = materialize(
+                callRt("agn_rt_vec_push", ptrTy, {ptrTy, i64Ty}, {address, elementSize(element)}), ptrTy);
+            auto* typed = bitcast(slot, gcc_jit_type_get_pointer(gccType(element)));
+            gcc_jit_block_add_assignment(curBlock, loc, gcc_jit_rvalue_dereference(typed, loc), value);
+            return nothing;
+        }
+        if (expr.op == ast::VecOp::Clear) {
+            emitDrop(address, vecType);
+            auto* typed = bitcast(address, gcc_jit_type_get_pointer(ptrTy));
+            gcc_jit_block_add_assignment(curBlock, loc, gcc_jit_rvalue_dereference(typed, loc),
+                                         gcc_jit_context_null(ctxt, ptrTy));
+            return nothing;
+        }
+        auto* vec = materialize(loadFrom(address, ptrTy), ptrTy);
+        if (expr.op == ast::VecOp::Pop) {
+            auto* slot = materialize(callRt("agn_rt_vec_pop", ptrTy, {ptrTy, i64Ty}, {vec, elementSize(element)}),
+                                     ptrTy);
+            return loadElement(slot, element);
+        }
+        auto* index = materialize(toI64(*argument), i64Ty);
+        std::string name = "removed" + std::to_string(tempCounter++);
+        auto* removed = gcc_jit_function_new_local(curFn, loc, gccType(element), name.c_str());
+        auto* removedAddress = bitcast(gcc_jit_lvalue_get_address(removed, loc), ptrTy);
+        callRt("agn_rt_vec_remove", voidTy, {ptrTy, i64Ty, ptrTy, i64Ty},
+               {vec, index, removedAddress, elementSize(element)});
+        return TypedValue{gcc_jit_lvalue_as_rvalue(removed), element};
     }
 
     TypedValue genBox(ast::BoxExpr& expr) {
@@ -1232,6 +1321,12 @@ struct GccBackend::Impl {
         if (auto* access = std::get_if<ast::ArrayAccessExpr>(&expr.node)) {
             auto array = genAddress(*access->object);
             Type arrayType = *array.type.pointee;
+            if (arrayType.kind == TypeKind::Vec) {
+                auto* place = materialize(bitcast(array.value, ptrTy), ptrTy);
+                auto* position = materialize(toI64(genExpr(*access->index)), i64Ty);
+                auto* vec = materialize(loadFrom(place, ptrTy), ptrTy);
+                return pointerTo(vecElement(vec, position, *arrayType.pointee), *arrayType.pointee);
+            }
             auto* typed = bitcast(array.value, gcc_jit_type_get_pointer(gccType(arrayType)));
             auto* base = materialize(typed, gcc_jit_type_get_pointer(gccType(arrayType)));
             auto* index = checkedIndex(genExpr(*access->index), arrayType.arraySize);
@@ -1291,10 +1386,24 @@ struct GccBackend::Impl {
     TypedValue genMakeSlice(ast::MakeSliceExpr& expr) {
         Type element = checker.resolveTypeString(expr.elementType);
         auto* elementPtrTy = gcc_jit_type_get_pointer(gccType(element));
-        auto* data = materialize(bitcast(genExpr(*expr.data).value, elementPtrTy), elementPtrTy);
-        auto* low = materialize(toI64(genExpr(*expr.low)), i64Ty);
-        auto* high = materialize(toI64(genExpr(*expr.high)), i64Ty);
-        auto* limit = materialize(toI64(genExpr(*expr.limit)), i64Ty);
+        gcc_jit_rvalue* data = nullptr;
+        gcc_jit_rvalue* low = nullptr;
+        gcc_jit_rvalue* high = nullptr;
+        gcc_jit_rvalue* limit = nullptr;
+        if (expr.vec) {
+            low = materialize(toI64(genExpr(*expr.low)), i64Ty);
+            if (!expr.toEnd) high = materialize(toI64(genExpr(*expr.high)), i64Ty);
+            auto* vec = materialize(bitcast(genExpr(*expr.vec).value, ptrTy), ptrTy);
+            data = materialize(bitcast(callRt("agn_rt_vec_data", ptrTy, {ptrTy}, {vec}), elementPtrTy),
+                               elementPtrTy);
+            limit = materialize(vecLength(vec), i64Ty);
+            if (expr.toEnd) high = limit;
+        } else {
+            data = materialize(bitcast(genExpr(*expr.data).value, elementPtrTy), elementPtrTy);
+            low = materialize(toI64(genExpr(*expr.low)), i64Ty);
+            high = materialize(toI64(genExpr(*expr.high)), i64Ty);
+            limit = materialize(toI64(genExpr(*expr.limit)), i64Ty);
+        }
         callRt("agn_rt_check_slice", voidTy, {i64Ty, i64Ty, i64Ty}, {low, high, limit});
 
         auto* structGcc = structTypes.at(expr.sliceType);
@@ -1319,9 +1428,11 @@ struct GccBackend::Impl {
     }
 
     TypedValue genReplace(ast::ReplaceExpr& expr) {
+        auto given = genExpr(*expr.value);
+        auto* computed = materialize(given.value, gcc_jit_rvalue_get_type(given.value));
         auto target = genExpr(*expr.target);
         Type type = *target.type.pointee;
-        auto* value = materialize(coerceValue(genExpr(*expr.value), type), gccType(type));
+        auto* value = materialize(coerceValue(TypedValue{computed, given.type}, type), gccType(type));
         auto* slot = pointee(target, type);
         auto* old = materialize(gcc_jit_lvalue_as_rvalue(slot), gccType(type));
         gcc_jit_block_add_assignment(curBlock, loc, slot, value);
@@ -1343,6 +1454,7 @@ struct GccBackend::Impl {
 
     TypedValue genExpr(ast::Expression& expr) {
         if (auto* n = std::get_if<ast::BoxExpr>(&expr.node)) return genBox(*n);
+        if (auto* n = std::get_if<ast::VecOpExpr>(&expr.node)) return genVecOp(*n);
         if (auto* n = std::get_if<ast::UnboxExpr>(&expr.node)) return genUnbox(*n);
         if (auto* n = std::get_if<ast::TempExpr>(&expr.node)) return genTemp(*n);
         if (auto* n = std::get_if<ast::MoveExpr>(&expr.node)) return genMove(*n);

@@ -7,7 +7,10 @@
 namespace agn::parser {
 
 bool TypeChecker::isCopyType(const Type& type) const {
-    if (type.kind == TypeKind::String || type.kind == TypeKind::Function || type.kind == TypeKind::Box) return false;
+    if (type.kind == TypeKind::String || type.kind == TypeKind::Function || type.kind == TypeKind::Box ||
+        type.kind == TypeKind::Vec) {
+        return false;
+    }
     if (type.kind == TypeKind::Array) return isCopyType(*type.elementType);
     if (type.kind != TypeKind::Struct || type.isSlice()) return true;
     auto found = structs_.find(type.structName);
@@ -186,6 +189,7 @@ Type TypeChecker::checkOwnershipBuiltin(ast::Expression& expr) {
     if (name == "swap") {
         checkArgumentMode(call.args[0], ast::ParamMode::Mut, types[0], types[0], "argument 0 of 'swap'");
         checkArgumentMode(call.args[1], ast::ParamMode::Mut, types[1], types[0], "argument 1 of 'swap'");
+        checkSwapKeepsPlaces(call.args[0], call.args[1]);
         return Type{TypeKind::Void};
     }
     checkArgumentMode(call.args[0], ast::ParamMode::Mut, types[0], types[0], "argument 0 of 'replace'");
@@ -207,6 +211,11 @@ Type TypeChecker::lowerClone(ast::Expression& expr, const Type& type) {
         auto left = std::make_unique<ast::Expression>(std::move(call.args[0]));
         auto right = std::make_unique<ast::Expression>(ast::Expression{ast::StringExpr{""}});
         expr.node = ast::BinaryExpr{ast::BinaryOp::Concat, std::move(left), std::move(right)};
+        return type;
+    }
+    if (type.kind == TypeKind::Vec && isCopyType(*type.pointee)) {
+        auto vec = std::make_unique<ast::Expression>(std::move(call.args[0]));
+        expr.node = ast::VecOpExpr{ast::VecOp::Clone, std::move(vec), nullptr};
         return type;
     }
     auto* source = std::get_if<ast::IdentifierExpr>(&call.args[0].node);

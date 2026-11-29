@@ -26,7 +26,7 @@ bool Type::isNumeric() const {
 bool Type::operator==(const Type& other) const {
     if (kind != other.kind) return false;
     switch (kind) {
-        case TypeKind::Ptr: case TypeKind::Box:
+        case TypeKind::Ptr: case TypeKind::Box: case TypeKind::Vec:
             return *pointee == *other.pointee;
         case TypeKind::Array:
             return arraySize == other.arraySize && *elementType == *other.elementType;
@@ -200,6 +200,7 @@ std::string Type::toString() const {
         case TypeKind::Void: return "void";
         case TypeKind::Ptr: return "*" + pointee->toString();
         case TypeKind::Box: return "Box<" + pointee->toString() + ">";
+        case TypeKind::Vec: return "Vec<" + pointee->toString() + ">";
         case TypeKind::Array: return "[" + std::to_string(arraySize) + "]" + elementType->toString();
         case TypeKind::Struct: case TypeKind::Enum:
             return isSlice() ? "[]" + elementType->toString() : structName;
@@ -281,9 +282,9 @@ Type TypeChecker::parseTypeStr(const std::string& s, size_t& pos, std::vector<st
         t.elementType = std::make_shared<Type>(parseTypeStr(s, pos, unresolved));
         return t;
     }
-    if (s.compare(pos, 4, "Box<") == 0) {
+    if (s.compare(pos, 4, "Box<") == 0 || s.compare(pos, 4, "Vec<") == 0) {
+        Type t{s[pos] == 'B' ? TypeKind::Box : TypeKind::Vec};
         pos += 4;
-        Type t{TypeKind::Box};
         t.pointee = std::make_shared<Type>(parseTypeStr(s, pos, unresolved));
         if (pos < s.size() && s[pos] == '>') pos++;
         return t;
@@ -461,6 +462,7 @@ static std::string placeRoot(const ast::Expression& expr) {
         if (auto* element = std::get_if<ast::ElementPtrExpr>(&n->operand->node)) return placeRoot(*element->data);
     }
     if (auto* n = std::get_if<ast::MakeSliceExpr>(&expr.node)) {
+        if (n->vec) return placeRoot(*n->vec);
         if (auto* address = std::get_if<ast::AddressOfExpr>(&n->data->node)) return placeRoot(*address->operand);
         return placeRoot(*n->data);
     }
@@ -1146,7 +1148,8 @@ void TypeChecker::inferTypes(const std::string& pattern, const Type& actual, con
         }
         return;
     }
-    if (pattern.rfind("Box<", 0) == 0 && actual.kind == TypeKind::Box) {
+    if ((pattern.rfind("Box<", 0) == 0 && actual.kind == TypeKind::Box) ||
+        (pattern.rfind("Vec<", 0) == 0 && actual.kind == TypeKind::Vec)) {
         inferTypes(pattern.substr(4, pattern.size() - 5), *actual.pointee, params, bindings);
         return;
     }
@@ -1324,10 +1327,16 @@ Type TypeChecker::checkIndex(ast::Expression& expr) {
     if (objectType.kind == TypeKind::Unknown) return objectType;
     if (objectType.kind == TypeKind::String) {
         checkIntegerBound(indexType, "string index");
+        checkIndexKeepsContainer(*access.object, *access.index, true);
         auto text = std::move(access.object);
         auto index = std::move(access.index);
         expr.node = ast::StringIndexExpr{std::move(text), std::move(index)};
         return Type{TypeKind::U8};
+    }
+    if (objectType.kind == TypeKind::Vec) {
+        checkIntegerBound(indexType, "index");
+        checkIndexKeepsContainer(*access.object, *access.index, false);
+        return *objectType.pointee;
     }
     if (!indexType.isNumeric()) addError("array index must be numeric, got " + indexType.toString());
     if (objectType.kind != TypeKind::Array) {
@@ -1404,8 +1413,59 @@ Type TypeChecker::checkArrayLiteral(ast::ArrayLiteralExpr& literal) {
     return array;
 }
 
+Type TypeChecker::checkVecMethod(ast::Expression& expr, std::unique_ptr<ast::Expression> vec, const Type& type) {
+    auto& call = std::get<ast::MethodCallExpr>(expr.node);
+    std::string method = call.member;
+    Type element = *type.pointee;
+    ast::VecOp op;
+    if (method == "push") op = ast::VecOp::Push;
+    else if (method == "pop") op = ast::VecOp::Pop;
+    else if (method == "remove") op = ast::VecOp::Remove;
+    else if (method == "clear") op = ast::VecOp::Clear;
+    else {
+        addError("a Vec has no method '" + method + "', it has push, pop, remove, and clear");
+        for (auto& argument : call.args) checkExpression(argument);
+        return Type{TypeKind::Unknown};
+    }
+    size_t expected = op == ast::VecOp::Push || op == ast::VecOp::Remove ? 1 : 0;
+    if (call.args.size() != expected) {
+        addError("'" + method + "' expects " + std::to_string(expected) + " argument(s), got " +
+                  std::to_string(call.args.size()));
+        return Type{TypeKind::Unknown};
+    }
+    std::unique_ptr<ast::Expression> argument;
+    if (expected == 1) {
+        if (std::get_if<ast::ArgModeExpr>(&call.args[0].node)) {
+            addError("the value passed to '" + method + "' takes no 'mut' or 'own'");
+            return Type{TypeKind::Unknown};
+        }
+        Type given = checkExpression(call.args[0]);
+        if (op == ast::VecOp::Remove) {
+            checkIntegerBound(given, "index");
+        } else {
+            if (!assignable(call.args[0], given, element)) {
+                addError("'push' expects a value of type " + element.toString() + ", got " + given.toString() +
+                          conversionHint(call.args[0], given, element));
+            }
+            consume(call.args[0], given);
+        }
+        argument = boxed(std::move(call.args[0]));
+    }
+    std::string root = placeRoot(*vec);
+    if (root.empty()) {
+        addError("'" + method + "' needs a Vec stored in a variable, field, or element");
+    } else {
+        useVar(root);
+        requireMutable(root, "modify");
+    }
+    expr.node = ast::VecOpExpr{op, std::move(vec), std::move(argument)};
+    if (op == ast::VecOp::Pop || op == ast::VecOp::Remove) return element;
+    return Type{TypeKind::Void};
+}
+
 Type TypeChecker::checkSlice(ast::Expression& expr) {
     auto& source = std::get<ast::SliceExpr>(expr.node);
+    bool hasNoUpperBound = !source.high;
     if (source.low) checkIntegerBound(checkExpression(*source.low), "slice bound");
     if (source.high) checkIntegerBound(checkExpression(*source.high), "slice bound");
     auto* name = std::get_if<ast::IdentifierExpr>(&source.object->node);
@@ -1427,6 +1487,19 @@ Type TypeChecker::checkSlice(ast::Expression& expr) {
             addError("slicing a pointer needs an upper bound");
             return Type{TypeKind::Unknown};
         }
+    }
+    if (sourceType->kind == TypeKind::Vec) {
+        Type slice = sliceType(*sourceType->pointee);
+        ast::MakeSliceExpr made{numberExpr(0),
+                                source.low ? std::move(source.low) : numberExpr(0),
+                                source.high ? std::move(source.high) : numberExpr(0),
+                                numberExpr(0),
+                                slice.elementType->toString(),
+                                slice.structName};
+        made.vec = std::move(source.object);
+        made.toEnd = hasNoUpperBound;
+        expr.node = std::move(made);
+        return slice;
     }
     if (!fromArray && !fromPointer && !fromSlice) {
         addError("cannot slice type " + sourceType->toString());
@@ -1503,6 +1576,11 @@ Type TypeChecker::checkFunctionLiteral(ast::FunctionLiteralExpr& lit) {
     return fnType;
 }
 
+static bool createsVecValue(const ast::Expression& expr) {
+    auto* op = std::get_if<ast::VecOpExpr>(&expr.node);
+    return op && (op->op == ast::VecOp::Pop || op->op == ast::VecOp::Remove || op->op == ast::VecOp::Clone);
+}
+
 bool TypeChecker::createsOwnedValue(const ast::Expression& expr) {
     if (auto* ident = std::get_if<ast::IdentifierExpr>(&expr.node)) {
         return !lookupVar(ident->name) && functions_.count(ident->name);
@@ -1511,7 +1589,7 @@ bool TypeChecker::createsOwnedValue(const ast::Expression& expr) {
            std::get_if<ast::BinaryExpr>(&expr.node) || std::get_if<ast::TemplateStringExpr>(&expr.node) ||
            std::get_if<ast::FunctionLiteralExpr>(&expr.node) || std::get_if<ast::StructLiteralExpr>(&expr.node) ||
            std::get_if<ast::ReplaceExpr>(&expr.node) || std::get_if<ast::BoxExpr>(&expr.node) ||
-           std::get_if<ast::ArrayLiteralExpr>(&expr.node);
+           std::get_if<ast::ArrayLiteralExpr>(&expr.node) || createsVecValue(expr);
 }
 
 Type TypeChecker::checkExpression(ast::Expression& expr) {
@@ -1765,7 +1843,7 @@ Type TypeChecker::checkExpressionNode(ast::Expression& expr) {
                 for (auto& a : n->args) checkExpression(a);
                 return Type{TypeKind::Unknown};
             }
-            if (localType->kind != TypeKind::Struct || localType->isSlice()) {
+            if (localType->kind != TypeKind::Vec && (localType->kind != TypeKind::Struct || localType->isSlice())) {
                 addError("a value of type " + localType->toString() + " has no methods");
                 for (auto& a : n->args) checkExpression(a);
                 return Type{TypeKind::Unknown};
@@ -1773,6 +1851,11 @@ Type TypeChecker::checkExpressionNode(ast::Expression& expr) {
         } else {
             localType = lookupVar(n->object);
             if (localType) useVar(n->object);
+        }
+        if (localType && localType->kind == TypeKind::Vec) {
+            auto vec = n->receiver ? std::move(n->receiver)
+                                   : boxed(ast::Expression{ast::IdentifierExpr{n->object}});
+            return checkVecMethod(expr, std::move(vec), *localType);
         }
         if (localType && localType->kind == TypeKind::Struct) {
             auto& fields = structs_[localType->structName];
@@ -1969,6 +2052,15 @@ Type TypeChecker::checkExpressionNode(ast::Expression& expr) {
             auto box = std::move(n->object);
             expr.node = ast::UnboxExpr{std::move(box), testEmpty};
             return result;
+        }
+        if (objType.kind == TypeKind::Vec) {
+            if (n->field != "len") {
+                addError("a Vec has only the 'len' field, not '" + n->field + "'");
+                return Type{TypeKind::Unknown};
+            }
+            auto vec = std::move(n->object);
+            expr.node = ast::VecOpExpr{ast::VecOp::Length, std::move(vec), nullptr};
+            return Type{TypeKind::I64};
         }
         if (objType.kind != TypeKind::Struct) {
             addError("field access requires a struct type, got " + objType.toString());
