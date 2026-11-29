@@ -6,7 +6,6 @@
 
 namespace agn::pkg {
 
-/** A new empty folder that is removed with its content when the object is destroyed. */
 class TemporaryDirectory {
 public:
     explicit TemporaryDirectory(const std::filesystem::path& parent = std::filesystem::temp_directory_path());

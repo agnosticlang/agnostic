@@ -622,7 +622,6 @@ expect_project() {
     echo "PASS: $name (project, $backend)"
 }
 
-# $1 name, $2 manifest, $3 expected part of the error
 expect_manifest_error() {
     directory="$WORK_DIR/manifest_$1"
     mkdir -p "$directory"
@@ -678,7 +677,6 @@ expect_reject extern_mut "scripts/testdata/reject/extern_mut.agn" "cannot be 'mu
 expect_reject extern_struct "scripts/testdata/reject/extern_struct.agn" "takes only numbers"
 expect_reject extern_slice "scripts/testdata/reject/extern_slice.agn" "takes only numbers"
 expect_reject extern_method "scripts/testdata/reject/extern_method.agn" "a method cannot be 'extern'"
-# commit_files <repository> <folder> <tag> [annotated]
 commit_files() {
     [ -d "$1" ] || git init --quiet --bare "$1"
     {
@@ -703,7 +701,6 @@ commit_files() {
 REPOS="$WORK_DIR/repos"
 mkdir -p "$REPOS"
 
-# make_version <name> <version> <dependencies> <body>
 make_version() {
     source_dir="$WORK_DIR/sources/$1-$2"
     mkdir -p "$source_dir"
@@ -719,7 +716,6 @@ make_version mid 1.0.0 "base = { git = \"$REPOS/base\", version = \"1.2.0\" }\n"
     'import "base"\n\npub func V() -> int {\n    return base.V() + 1\n}\n'
 commit_files "$REPOS/mid" "$WORK_DIR/sources/mid-1.0.0" v1.0.0 annotated
 
-# $1 name, $2 expected exit status (0 or 1), $3 expected part of the output, rest: compiler arguments
 expect_command() {
     name=$1
     expected_status=$2
@@ -741,7 +737,6 @@ expect_command() {
     echo "PASS: $name (packages)"
 }
 
-# $1 name, $2 condition command run in the project folder
 expect_state() {
     if (cd "$GIT_APP" && eval "$2"); then
         echo "PASS: $1 (packages)"

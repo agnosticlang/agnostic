@@ -1,15 +1,11 @@
-# Build folders
 build/
 build-*/
 examples/build/
 
-# Compiled programs
 *.exe
 *.bin
 
-# Temporary test files
 examples/tmp_*/
 run.sh
 
-# Left over from the former Rust implementation
 target/

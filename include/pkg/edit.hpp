@@ -8,7 +8,6 @@
 
 namespace agn::pkg {
 
-/** Each function returns the new manifest text and keeps comments and layout of the rest of the file. */
 std::string addDependency(const std::string& text, const Dependency& dependency, const std::string& file);
 
 std::string removeDependency(const std::string& text, const std::string& name, const std::string& file);

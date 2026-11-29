@@ -33,7 +33,6 @@ std::string normalizeUrl(std::string url);
 
 std::filesystem::path findProjectRoot(const std::filesystem::path& start);
 
-/** Resolves the dependency graph of the project in root, downloads what is missing, and updates the lock file. */
 Project loadProject(const std::filesystem::path& root, const ResolveOptions& options = {});
 
 } // namespace agn::pkg

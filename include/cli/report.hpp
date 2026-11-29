@@ -12,7 +12,6 @@
 
 namespace agn::cli {
 
-/** For each source file, the module names the compiler uses and the way that file writes them. */
 using ModuleNames = std::map<std::string, std::vector<std::pair<std::string, std::string>>>;
 
 ModuleNames moduleNames(const std::vector<parser::SourceUnit>& main, const std::vector<parser::ModuleUnit>& modules);
