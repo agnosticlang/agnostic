@@ -1238,8 +1238,22 @@ struct GccBackend::Impl {
         }
         if (auto* deref = std::get_if<ast::DerefExpr>(&expr.node)) return genExpr(*deref->operand);
         if (auto* unbox = std::get_if<ast::UnboxExpr>(&expr.node)) return boxedAddress(*unbox);
-        auto value = genExpr(expr);
-        return pointerTo(value.value, value.type);
+        if (auto* temp = std::get_if<ast::TempExpr>(&expr.node)) {
+            size_t before = temps.size();
+            auto value = genTemp(*temp);
+            if (temps.size() > before) return pointerTo(temps.back().first, value.type);
+            return spill(value);
+        }
+        return spill(genExpr(expr));
+    }
+
+    TypedValue spill(const TypedValue& value) {
+        auto* type = gccType(value.type);
+        auto* stored = materialize(value.value, type);
+        std::string name = "spill" + std::to_string(tempCounter++);
+        auto* slot = gcc_jit_function_new_local(curFn, loc, type, name.c_str());
+        gcc_jit_block_add_assignment(curBlock, loc, slot, stored);
+        return pointerTo(bitcast(gcc_jit_lvalue_get_address(slot, loc), ptrTy), value.type);
     }
 
     TypedValue genElementPtr(ast::ElementPtrExpr& expr) {
@@ -1547,6 +1561,11 @@ struct GccBackend::Impl {
         return TypedValue{materialize(call, gccType(*lv.type.returnType)), *lv.type.returnType};
     }
 
+    gcc_jit_rvalue* receiverAddress(ast::MethodCallExpr& expr) {
+        if (expr.receiver) return materialize(bitcast(genAddress(*expr.receiver).value, ptrTy), ptrTy);
+        return slotAddress(locals.at(expr.object));
+    }
+
     TypedValue genMethodCall(ast::MethodCallExpr& expr) {
         if (expr.object == "stdio") return genStdioCall(expr.member, expr.args);
         if (expr.object == "os") return genOsCall(expr.member, expr.args);
@@ -1559,14 +1578,18 @@ struct GccBackend::Impl {
         }
 
         if (expr.kind == ast::MethodCallKind::StructField) {
-            auto& local = locals.at(expr.object);
+            auto* base = receiverAddress(expr);
             auto& fields = checker.structs().at(expr.resolvedStructName);
             auto fieldIt = std::find_if(fields.begin(), fields.end(),
                                          [&](auto& f) { return f.first == expr.member; });
             Type fieldType = fieldIt->second;
             auto* field = gcc_jit_struct_get_field(structTypes.at(expr.resolvedStructName),
                                                      size_t(fieldIt - fields.begin()));
-            auto* closureVal = gcc_jit_lvalue_as_rvalue(gcc_jit_lvalue_access_field(accessLocal(local), loc, field));
+            Type receiverType{TypeKind::Struct};
+            receiverType.structName = expr.resolvedStructName;
+            auto* typedBase = bitcast(base, gcc_jit_type_get_pointer(gccType(receiverType)));
+            auto* closureVal = materialize(
+                gcc_jit_lvalue_as_rvalue(gcc_jit_rvalue_dereference_field(typedBase, loc, field)), ptrTy);
             callRt("agn_rt_check_function", voidTy, {ptrTy}, {bitcast(closureVal, ptrTy)});
             auto* codeSlot = gcc_jit_context_new_array_access(ctxt, loc, bitcast(closureVal, gcc_jit_type_get_pointer(ptrTy)),
                                                             constI64(0));
@@ -1598,8 +1621,7 @@ struct GccBackend::Impl {
         gcc_jit_function* fn = functionTable.at(key);
         std::vector<gcc_jit_rvalue*> args;
         if (isMethod) {
-            auto& lv = locals.at(expr.object);
-            args.push_back(bitcast(gcc_jit_lvalue_get_address(accessLocal(lv), loc), ptrTy));
+            args.push_back(receiverAddress(expr));
         } else {
             args.push_back(gcc_jit_context_null(ctxt, ptrTy));
         }

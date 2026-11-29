@@ -1100,8 +1100,19 @@ struct Codegen::Impl {
         }
         if (auto* deref = std::get_if<ast::DerefExpr>(&expr.node)) return genExpr(*deref->operand);
         if (auto* unbox = std::get_if<ast::UnboxExpr>(&expr.node)) return boxedAddress(*unbox);
-        auto value = genExpr(expr);
-        return pointerTo(value.value, value.type);
+        if (auto* temp = std::get_if<ast::TempExpr>(&expr.node)) {
+            size_t before = temps.size();
+            auto value = genTemp(*temp);
+            if (temps.size() > before) return pointerTo(temps.back().first, value.type);
+            return spill(value);
+        }
+        return spill(genExpr(expr));
+    }
+
+    TypedValue spill(const TypedValue& value) {
+        auto* slot = entryAlloca(llvmType(value.type), "spill");
+        builder.CreateStore(value.value, slot);
+        return pointerTo(slot, value.type);
     }
 
     TypedValue genElementPtr(ast::ElementPtrExpr& expr) {
@@ -1409,6 +1420,11 @@ struct Codegen::Impl {
         return TypedValue{call, *lv.type.returnType};
     }
 
+    llvm::Value* receiverAddress(ast::MethodCallExpr& expr) {
+        if (expr.receiver) return genAddress(*expr.receiver).value;
+        return locals.at(expr.object).addr;
+    }
+
     TypedValue genMethodCall(ast::MethodCallExpr& expr) {
         if (expr.object == "stdio") return genStdioCall(expr.member, expr.args);
         if (expr.object == "os") return genOsCall(expr.member, expr.args);
@@ -1421,14 +1437,14 @@ struct Codegen::Impl {
         }
 
         if (expr.kind == ast::MethodCallKind::StructField) {
-            auto& local = locals.at(expr.object);
+            auto* base = receiverAddress(expr);
             auto& fields = checker.structs().at(expr.resolvedStructName);
             auto fieldIt = std::find_if(fields.begin(), fields.end(),
                                          [&](auto& f) { return f.first == expr.member; });
             Type fieldType = fieldIt->second;
             auto* structTy = structTypes.at(expr.resolvedStructName);
             unsigned index = unsigned(fieldIt - fields.begin());
-            auto* fieldPtr = builder.CreateStructGEP(structTy, local.addr, index);
+            auto* fieldPtr = builder.CreateStructGEP(structTy, base, index);
             auto* closurePtr = builder.CreateLoad(ptrTy, fieldPtr);
             callRuntime("agn_rt_check_function", {ptrTy}, {closurePtr});
             auto* codePtr = builder.CreateLoad(ptrTy, closurePtr);
@@ -1450,7 +1466,7 @@ struct Codegen::Impl {
         auto& sig = checker.functions().at(key);
         llvm::Function* fn = functionTable.at(key);
         std::vector<llvm::Value*> args;
-        if (isMethod) args.push_back(locals.at(expr.object).addr);
+        if (isMethod) args.push_back(receiverAddress(expr));
         else args.push_back(llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(ptrTy)));
 
         for (size_t i = 0; i < expr.args.size(); i++) {

@@ -84,6 +84,7 @@ struct MethodCallExpr {
     MethodCallKind kind = MethodCallKind::ModuleFunction;
     std::string resolvedStructName;
     bool exclusiveReceiver = false;
+    std::unique_ptr<Expression> receiver;
 };
 
 struct ArrayAccessExpr {

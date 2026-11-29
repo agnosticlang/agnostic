@@ -1006,6 +1006,9 @@ void TypeChecker::checkStatement(ast::Statement& stmt) {
         return;
     }
     if (auto* n = std::get_if<ast::ExpressionStmt>(&stmt.node)) {
+        if (!std::get_if<ast::CallExpr>(&n->expr.node) && !std::get_if<ast::MethodCallExpr>(&n->expr.node)) {
+            addError("this expression does nothing, its result is not used");
+        }
         checkExpression(n->expr);
         return;
     }
@@ -1542,6 +1545,12 @@ Type TypeChecker::checkExpressionNode(ast::Expression& expr) {
                 if (!r.isNumeric()) addError("right operand must be numeric, got " + r.toString());
                 return unifyOperands(*n, l, r);
             case ast::BinaryOp::Concat:
+                for (const Type* side : {&l, &r}) {
+                    if (side->kind == TypeKind::String) continue;
+                    addError("'++' joins strings, got " + side->toString() +
+                             " (to put a value into a string write \"$(value)\")");
+                    break;
+                }
                 return Type{TypeKind::String};
             case ast::BinaryOp::And: case ast::BinaryOp::Or: {
                 std::string op = n->op == ast::BinaryOp::And ? "'&&'" : "'||'";
@@ -1662,8 +1671,24 @@ Type TypeChecker::checkExpressionNode(ast::Expression& expr) {
     }
 
     if (auto* n = std::get_if<ast::MethodCallExpr>(&expr.node)) {
-        auto localType = lookupVar(n->object);
-        if (localType) useVar(n->object);
+        std::optional<Type> localType;
+        std::string receiverRoot = n->object;
+        if (n->receiver) {
+            localType = checkExpression(*n->receiver);
+            receiverRoot = placeRoot(*n->receiver);
+            if (localType->kind == TypeKind::Unknown) {
+                for (auto& a : n->args) checkExpression(a);
+                return Type{TypeKind::Unknown};
+            }
+            if (localType->kind != TypeKind::Struct || localType->isSlice()) {
+                addError("a value of type " + localType->toString() + " has no methods");
+                for (auto& a : n->args) checkExpression(a);
+                return Type{TypeKind::Unknown};
+            }
+        } else {
+            localType = lookupVar(n->object);
+            if (localType) useVar(n->object);
+        }
         if (localType && localType->kind == TypeKind::Struct) {
             auto& fields = structs_[localType->structName];
             auto fieldIt = std::find_if(fields.begin(), fields.end(),
@@ -1738,8 +1763,9 @@ Type TypeChecker::checkExpressionNode(ast::Expression& expr) {
         }
         auto& sig = it->second;
         if (sig.isUnsafe) requireUnsafe("calling unsafe function '" + key + "'");
-        if (isMethod && sig.receiverMode == ast::ParamMode::Mut) requireMutable(n->object, "call a 'mut' method on");
-        std::string receiverName = n->object;
+        if (isMethod && sig.receiverMode == ast::ParamMode::Mut && !receiverRoot.empty()) {
+            requireMutable(receiverRoot, "call a 'mut' method on");
+        }
         if (n->args.size() != sig.params.size()) {
             addError("function '" + key + "' expects " + std::to_string(sig.params.size()) +
                       " arguments, got " + std::to_string(n->args.size()));
@@ -1752,19 +1778,27 @@ Type TypeChecker::checkExpressionNode(ast::Expression& expr) {
             if (!assignable(n->args[i], argType, sig.params[i].second)) {
                 addError("argument " + std::to_string(i) + " of '" + key + "': expected " +
                           sig.params[i].second.toString() + ", got " + argType.toString() +
-                          conversionHint(n->args[i], argType, sig.params[i].second));
+                          (printHint(key, argType).empty() ? conversionHint(n->args[i], argType, sig.params[i].second)
+                                                         : printHint(key, argType)));
             }
         }
         std::vector<CallAccess> accesses;
-        if (isMethod) accesses.push_back(CallAccess{nullptr, receiverName, sig.receiverMode, *localType});
+        if (isMethod) {
+            accesses.push_back(CallAccess{n->receiver.get(), n->receiver ? "" : n->object, sig.receiverMode,
+                                          *localType});
+        }
         for (size_t i = 0; i < n->args.size() && i < sig.params.size(); i++) {
             accesses.push_back(CallAccess{&n->args[i], "", sig.mode(i), sig.params[i].second});
         }
         checkExclusivity(accesses);
         if (isMethod && sig.receiverMode != ast::ParamMode::Read) n->exclusiveReceiver = true;
         if (isMethod && sig.receiverMode == ast::ParamMode::Own) {
-            ast::Expression receiver{ast::IdentifierExpr{receiverName}};
-            consume(receiver, *localType);
+            if (n->receiver) {
+                consume(*n->receiver, *localType);
+            } else {
+                ast::Expression receiver{ast::IdentifierExpr{n->object}};
+                consume(receiver, *localType);
+            }
         }
         return sig.returnType;
     }

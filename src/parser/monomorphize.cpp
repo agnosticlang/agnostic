@@ -192,6 +192,7 @@ ast::Expression cloneExpr(const ast::Expression& e) {
                 copy.args = cloneExprs(node.args);
                 copy.kind = node.kind;
                 copy.resolvedStructName = node.resolvedStructName;
+                if (node.receiver) copy.receiver = std::make_unique<ast::Expression>(cloneExpr(*node.receiver));
                 out.node = std::move(copy);
             } else if constexpr (std::is_same_v<T, ast::ArrayAccessExpr>) {
                 ast::ArrayAccessExpr copy;
@@ -610,6 +611,7 @@ void rewriteExpr(ast::Expression& e, MonoState& st, const GenSubst& subst) {
                     if (mangled) node.function = *mangled;
                 }
             } else if constexpr (std::is_same_v<T, ast::MethodCallExpr>) {
+                if (node.receiver) rewriteExpr(*node.receiver, st, subst);
                 for (auto& a : node.args) rewriteExpr(a, st, subst);
             } else if constexpr (std::is_same_v<T, ast::ArrayAccessExpr>) {
                 rewriteExpr(*node.index, st, subst);

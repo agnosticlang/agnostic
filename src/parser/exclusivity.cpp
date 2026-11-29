@@ -94,7 +94,8 @@ void collectExclusive(const ast::Expression& expr, std::vector<Path>& out) {
     } else if (auto* n = std::get_if<ast::CallExpr>(&node)) {
         for (auto& arg : n->args) visit(arg);
     } else if (auto* n = std::get_if<ast::MethodCallExpr>(&node)) {
-        if (n->exclusiveReceiver) add(Path{n->object, {}});
+        if (n->exclusiveReceiver) add(n->receiver ? pathOf(*n->receiver) : Path{n->object, {}});
+        if (n->receiver) visit(*n->receiver);
         for (auto& arg : n->args) visit(arg);
     } else if (auto* n = std::get_if<ast::BinaryExpr>(&node)) {
         visit(*n->left);

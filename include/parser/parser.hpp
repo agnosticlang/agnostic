@@ -25,6 +25,12 @@ private:
     void skipNewlines();
     void expect(lexer::TokenKind kind);
     [[noreturn]] void error(const std::string& message) const;
+    [[noreturn]] void errorAt(const lexer::Token& token, const std::string& message) const;
+    void rejectIncrement() const;
+    std::optional<ast::BinaryOp> compoundOperator() const;
+    ast::Statement parseSimpleStatement();
+    ast::Statement assignment(ast::Expression target, ast::Expression value, const lexer::Token& at) const;
+    ast::Expression parsePostfix(ast::Expression expr);
 
     bool isWord(size_t offset, const char* word) const;
     bool startsConstDecl(size_t offset) const;
@@ -40,8 +46,6 @@ private:
     ast::Statement parseStatement();
     ast::Statement parseStatementBody();
     ast::Statement parseVarDecl();
-    ast::Statement parseAssignmentLike();
-    ast::Statement parsePointerAssignment();
     ast::Statement parseIf();
     ast::Statement parseFor();
     bool startsMatch() const;

@@ -47,15 +47,18 @@ void Parser::skipNewlines() {
 
 void Parser::expect(TokenKind kind) {
     if (current().kind != kind) {
+        if (current().kind == TokenKind::Semicolon) error("';' is not used, end a statement with a new line");
         error(std::string("expected ") + lexer::tokenKindName(kind) +
               ", found " + lexer::tokenKindName(current().kind));
     }
     advance();
 }
 
-void Parser::error(const std::string& message) const {
-    CompileError err(ErrorKind::Parser, message, file_, current().line, current().column);
-    err.withSourceLine(agn::misc::extractSourceLine(source_, current().line));
+void Parser::error(const std::string& message) const { errorAt(current(), message); }
+
+void Parser::errorAt(const Token& token, const std::string& message) const {
+    CompileError err(ErrorKind::Parser, message, file_, token.line, token.column);
+    err.withSourceLine(agn::misc::extractSourceLine(source_, token.line));
     throw err;
 }
 
@@ -127,6 +130,9 @@ ast::ConstDecl Parser::parseConstDecl() {
 }
 
 std::optional<std::string> Parser::tryParseType() {
+    if (current().kind == TokenKind::LBracket && peek(1).kind != TokenKind::RBracket) {
+        error("a fixed array type '[N]T' is only allowed in a variable declaration");
+    }
     if (current().kind == TokenKind::LBracket && peek(1).kind == TokenKind::RBracket) {
         advance();
         advance();
@@ -237,6 +243,7 @@ std::string Parser::parseFunctionTypeString() {
 
 std::vector<ast::Parameter> Parser::parseParamList() {
     std::vector<ast::Parameter> params;
+    skipNewlines();
     while (current().kind != TokenKind::RightParen) {
         bool isComptime = false;
         if (current().kind == TokenKind::Comptime) {
@@ -254,6 +261,7 @@ std::vector<ast::Parameter> Parser::parseParamList() {
         if (!type) error("expected parameter type");
         params.push_back(ast::Parameter{name, *type, isComptime, line, column, mode});
         if (current().kind == TokenKind::Comma) advance();
+        skipNewlines();
     }
     return params;
 }
@@ -271,7 +279,10 @@ ast::ParamMode Parser::parseParamMode() {
 }
 
 std::vector<ast::Expression> Parser::parseArgList() {
+    bool saved = noStructLiteral_;
+    noStructLiteral_ = false;
     std::vector<ast::Expression> args;
+    skipNewlines();
     while (current().kind != TokenKind::RightParen) {
         bool isMut = isWord(0, "mut");
         if ((isMut || isWord(0, "own")) &&
@@ -282,8 +293,11 @@ std::vector<ast::Expression> Parser::parseArgList() {
         } else {
             args.push_back(parseExpression());
         }
+        skipNewlines();
         if (current().kind == TokenKind::Comma) advance();
+        skipNewlines();
     }
+    noStructLiteral_ = saved;
     expect(TokenKind::RightParen);
     return args;
 }
@@ -299,9 +313,11 @@ std::string Parser::parseOptionalReturnType() {
 }
 
 std::vector<ast::Statement> Parser::parseBlock() {
+    const Token opening = tokens_[position_ - 1];
     skipNewlines();
     std::vector<ast::Statement> stmts;
     while (current().kind != TokenKind::RightBrace) {
+        if (current().kind == TokenKind::Eof) errorAt(opening, "this block is never closed with '}'");
         stmts.push_back(parseStatement());
         skipNewlines();
     }
@@ -450,20 +466,6 @@ ast::Statement Parser::parseStatementBody() {
         case TokenKind::Comptime: return parseComptime();
         case TokenKind::Break: advance(); return ast::Statement{ast::BreakStmt{}};
         case TokenKind::Continue: advance(); return ast::Statement{ast::ContinueStmt{}};
-        case TokenKind::Star: {
-            size_t checkPos = position_ + 1;
-            while (checkPos < tokens_.size()) {
-                const Token& tok = tokens_[checkPos];
-                if (tok.kind == TokenKind::Assign) return parsePointerAssignment();
-                if (tok.kind == TokenKind::Identifier || tok.kind == TokenKind::LeftParen ||
-                    tok.kind == TokenKind::RightParen) {
-                    checkPos++;
-                } else {
-                    break;
-                }
-            }
-            return ast::Statement{ast::ExpressionStmt{parseExpression()}};
-        }
         case TokenKind::Identifier: {
             if (startsConstDecl(0)) return ast::Statement{parseConstDecl()};
             if (startsMatch()) return parseMatch();
@@ -472,17 +474,103 @@ ast::Statement Parser::parseStatementBody() {
                 advance();
                 return ast::Statement{ast::UnsafeStmt{parseBlock()}};
             }
-            if (peek(1).kind == TokenKind::Assign || peek(1).kind == TokenKind::LBracket) {
-                return parseAssignmentLike();
-            }
-            size_t path = 1;
-            while (peek(path).kind == TokenKind::Dot && peek(path + 1).kind == TokenKind::Identifier) path += 2;
-            if (path > 1 && peek(path).kind == TokenKind::Assign) return parseAssignmentLike();
-            return ast::Statement{ast::ExpressionStmt{parseExpression()}};
+            return parseSimpleStatement();
         }
         default:
-            return ast::Statement{ast::ExpressionStmt{parseExpression()}};
+            return parseSimpleStatement();
     }
+}
+
+void Parser::rejectIncrement() const {
+    if (current().kind != TokenKind::Identifier) return;
+    auto endsStatement = [this](size_t offset) {
+        TokenKind kind = peek(offset).kind;
+        return kind == TokenKind::Newline || kind == TokenKind::RightBrace || kind == TokenKind::Eof;
+    };
+    if (peek(1).kind == TokenKind::DoublePlus && endsStatement(2)) {
+        errorAt(peek(1), "'++' joins strings, to add one write '" + current().text + " += 1'");
+    }
+    if (peek(1).kind == TokenKind::Minus && peek(2).kind == TokenKind::Minus && endsStatement(3)) {
+        errorAt(peek(1), "there is no '--', write '" + current().text + " -= 1'");
+    }
+}
+
+std::optional<ast::BinaryOp> Parser::compoundOperator() const {
+    if (peek(1).kind != TokenKind::Assign) return std::nullopt;
+    switch (current().kind) {
+        case TokenKind::Plus: return ast::BinaryOp::Add;
+        case TokenKind::Minus: return ast::BinaryOp::Sub;
+        case TokenKind::Star: return ast::BinaryOp::Mul;
+        case TokenKind::Slash: return ast::BinaryOp::Div;
+        case TokenKind::Percent: return ast::BinaryOp::Mod;
+        case TokenKind::DoublePlus: return ast::BinaryOp::Concat;
+        case TokenKind::Ampersand: return ast::BinaryOp::BitAnd;
+        case TokenKind::Pipe: return ast::BinaryOp::BitOr;
+        case TokenKind::Caret: return ast::BinaryOp::BitXor;
+        case TokenKind::LShift: return ast::BinaryOp::Shl;
+        case TokenKind::RShift: return ast::BinaryOp::Shr;
+        default: return std::nullopt;
+    }
+}
+
+static bool canRepeat(const ast::Expression& target) {
+    if (std::get_if<ast::IdentifierExpr>(&target.node)) return true;
+    if (auto* pointer = std::get_if<ast::DerefExpr>(&target.node)) return canRepeat(*pointer->operand);
+    if (auto* field = std::get_if<ast::FieldAccessExpr>(&target.node)) return canRepeat(*field->object);
+    if (auto* element = std::get_if<ast::ArrayAccessExpr>(&target.node)) {
+        return std::get_if<ast::NumberExpr>(&element->index->node) ||
+               std::get_if<ast::IdentifierExpr>(&element->index->node);
+    }
+    return false;
+}
+
+ast::Statement Parser::parseSimpleStatement() {
+    rejectIncrement();
+    size_t start = position_;
+    ast::Expression target = parseExpression();
+
+    if (auto op = compoundOperator()) {
+        const Token operatorToken = current();
+        if (!canRepeat(target)) {
+            errorAt(operatorToken, "the left side of a compound assignment must be a variable, a field, or an "
+                                   "element indexed by a variable or a number");
+        }
+        advance();
+        advance();
+        skipNewlines();
+        ast::Expression operand = parseExpression();
+        size_t end = position_;
+        position_ = start;
+        ast::Expression previous = parseExpression();
+        position_ = end;
+        ast::Expression value{ast::BinaryExpr{*op, box(std::move(previous)), box(std::move(operand))}};
+        return assignment(std::move(target), std::move(value), operatorToken);
+    }
+
+    if (current().kind != TokenKind::Assign) return ast::Statement{ast::ExpressionStmt{std::move(target)}};
+    const Token operatorToken = current();
+    advance();
+    skipNewlines();
+    ast::Expression value = parseExpression();
+    return assignment(std::move(target), std::move(value), operatorToken);
+}
+
+ast::Statement Parser::assignment(ast::Expression target, ast::Expression value, const Token& at) const {
+    if (auto* name = std::get_if<ast::IdentifierExpr>(&target.node)) {
+        return ast::Statement{ast::AssignmentStmt{name->name, std::move(value)}};
+    }
+    if (auto* element = std::get_if<ast::ArrayAccessExpr>(&target.node)) {
+        return ast::Statement{
+            ast::ArrayAssignmentStmt{element->name, std::move(*element->index), std::move(value)}};
+    }
+    if (auto* field = std::get_if<ast::FieldAccessExpr>(&target.node)) {
+        return ast::Statement{
+            ast::FieldAssignmentStmt{std::move(*field->object), field->field, std::move(value)}};
+    }
+    if (auto* pointer = std::get_if<ast::DerefExpr>(&target.node)) {
+        return ast::Statement{ast::PointerAssignmentStmt{std::move(*pointer->operand), std::move(value)}};
+    }
+    errorAt(at, "this expression cannot be assigned to");
 }
 
 ast::Statement Parser::parseVarDecl() {
@@ -505,6 +593,9 @@ ast::Statement Parser::parseVarDecl() {
         if (current().kind != TokenKind::Identifier) error("expected array element type");
         std::string elementType = current().text;
         advance();
+        if (current().kind == TokenKind::Assign) {
+            error("array literals are not supported, set the elements one by one");
+        }
         return ast::Statement{ast::ArrayDeclStmt{name, elementType, size, sizeName}};
     }
 
@@ -513,52 +604,11 @@ ast::Statement Parser::parseVarDecl() {
     std::optional<ast::Expression> value;
     if (current().kind == TokenKind::Assign) {
         advance();
+        skipNewlines();
         value = parseExpression();
     }
 
     return ast::Statement{ast::VarDeclStmt{name, varType, std::move(value)}};
-}
-
-ast::Statement Parser::parseAssignmentLike() {
-    if (current().kind != TokenKind::Identifier) error("expected variable name");
-    std::string name = current().text;
-    advance();
-
-    if (current().kind == TokenKind::Dot) {
-        ast::Expression object{ast::IdentifierExpr{name}};
-        std::string field;
-        while (current().kind == TokenKind::Dot) {
-            advance();
-            if (current().kind != TokenKind::Identifier) error("expected field name");
-            if (!field.empty()) object = ast::Expression{ast::FieldAccessExpr{box(std::move(object)), field}};
-            field = current().text;
-            advance();
-        }
-        expect(TokenKind::Assign);
-        ast::Expression value = parseExpression();
-        return ast::Statement{ast::FieldAssignmentStmt{std::move(object), field, std::move(value)}};
-    }
-
-    if (current().kind == TokenKind::LBracket) {
-        advance();
-        ast::Expression index = parseExpression();
-        expect(TokenKind::RBracket);
-        expect(TokenKind::Assign);
-        ast::Expression value = parseExpression();
-        return ast::Statement{ast::ArrayAssignmentStmt{name, std::move(index), std::move(value)}};
-    }
-
-    expect(TokenKind::Assign);
-    ast::Expression value = parseExpression();
-    return ast::Statement{ast::AssignmentStmt{name, std::move(value)}};
-}
-
-ast::Statement Parser::parsePointerAssignment() {
-    expect(TokenKind::Star);
-    ast::Expression target = parsePrimary();
-    expect(TokenKind::Assign);
-    ast::Expression value = parseExpression();
-    return ast::Statement{ast::PointerAssignmentStmt{std::move(target), std::move(value)}};
 }
 
 ast::Statement Parser::parseIf() {
@@ -576,8 +626,13 @@ ast::Statement Parser::parseIf() {
     if (current().kind == TokenKind::Else) {
         advance();
         skipNewlines();
-        expect(TokenKind::LeftBrace);
-        elseBody = parseBlock();
+        if (current().kind == TokenKind::If) {
+            elseBody.emplace();
+            elseBody->push_back(parseStatement());
+        } else {
+            expect(TokenKind::LeftBrace);
+            elseBody = parseBlock();
+        }
     }
 
     return ast::Statement{ast::IfStmt{std::move(condition), std::move(thenBody), std::move(elseBody)}};
@@ -638,6 +693,9 @@ ast::Statement Parser::parseMatch() {
 
 ast::Statement Parser::parseFor() {
     expect(TokenKind::For);
+    if (current().kind == TokenKind::Var) {
+        error("'for' takes only a condition, declare the variable before the loop");
+    }
 
     std::optional<ast::Expression> condition;
     if (current().kind != TokenKind::LeftBrace) {
@@ -677,6 +735,7 @@ ast::Expression Parser::parseOr() {
     ast::Expression left = parseAnd();
     while (current().kind == TokenKind::Or) {
         advance();
+        skipNewlines();
         ast::Expression right = parseAnd();
         left = ast::Expression{ast::BinaryExpr{ast::BinaryOp::Or, box(std::move(left)), box(std::move(right))}};
     }
@@ -687,6 +746,7 @@ ast::Expression Parser::parseAnd() {
     ast::Expression left = parseBitOr();
     while (current().kind == TokenKind::And) {
         advance();
+        skipNewlines();
         ast::Expression right = parseEquality();
         left = ast::Expression{ast::BinaryExpr{ast::BinaryOp::And, box(std::move(left)), box(std::move(right))}};
     }
@@ -695,8 +755,9 @@ ast::Expression Parser::parseAnd() {
 
 ast::Expression Parser::parseBitOr() {
     ast::Expression left = parseBitXor();
-    while (current().kind == TokenKind::Pipe) {
+    while (current().kind == TokenKind::Pipe && !compoundOperator()) {
         advance();
+        skipNewlines();
         ast::Expression right = parseBitXor();
         left = ast::Expression{ast::BinaryExpr{ast::BinaryOp::BitOr, box(std::move(left)), box(std::move(right))}};
     }
@@ -705,8 +766,9 @@ ast::Expression Parser::parseBitOr() {
 
 ast::Expression Parser::parseBitXor() {
     ast::Expression left = parseBitAnd();
-    while (current().kind == TokenKind::Caret) {
+    while (current().kind == TokenKind::Caret && !compoundOperator()) {
         advance();
+        skipNewlines();
         ast::Expression right = parseBitAnd();
         left = ast::Expression{ast::BinaryExpr{ast::BinaryOp::BitXor, box(std::move(left)), box(std::move(right))}};
     }
@@ -715,8 +777,9 @@ ast::Expression Parser::parseBitXor() {
 
 ast::Expression Parser::parseBitAnd() {
     ast::Expression left = parseEquality();
-    while (current().kind == TokenKind::Ampersand) {
+    while (current().kind == TokenKind::Ampersand && !compoundOperator()) {
         advance();
+        skipNewlines();
         ast::Expression right = parseEquality();
         left = ast::Expression{ast::BinaryExpr{ast::BinaryOp::BitAnd, box(std::move(left)), box(std::move(right))}};
     }
@@ -731,6 +794,7 @@ ast::Expression Parser::parseEquality() {
         else if (current().kind == TokenKind::NotEqual) op = ast::BinaryOp::NotEqual;
         else break;
         advance();
+        skipNewlines();
         ast::Expression right = parseComparison();
         left = ast::Expression{ast::BinaryExpr{op, box(std::move(left)), box(std::move(right))}};
     }
@@ -749,6 +813,7 @@ ast::Expression Parser::parseComparison() {
             default: return left;
         }
         advance();
+        skipNewlines();
         ast::Expression right = parseAdditive();
         left = ast::Expression{ast::BinaryExpr{op, box(std::move(left)), box(std::move(right))}};
     }
@@ -757,11 +822,13 @@ ast::Expression Parser::parseComparison() {
 ast::Expression Parser::parseShift() {
     ast::Expression left = parseAdditive();
     for (;;) {
+        if (compoundOperator()) break;
         ast::BinaryOp op;
         if (current().kind == TokenKind::LShift) op = ast::BinaryOp::Shl;
         else if (current().kind == TokenKind::RShift) op = ast::BinaryOp::Shr;
         else break;
         advance();
+        skipNewlines();
         ast::Expression right = parseAdditive();
         left = ast::Expression{ast::BinaryExpr{op, box(std::move(left)), box(std::move(right))}};
     }
@@ -771,12 +838,14 @@ ast::Expression Parser::parseShift() {
 ast::Expression Parser::parseAdditive() {
     ast::Expression left = parseMultiplicative();
     for (;;) {
+        if (compoundOperator()) break;
         ast::BinaryOp op;
         if (current().kind == TokenKind::Plus) op = ast::BinaryOp::Add;
         else if (current().kind == TokenKind::Minus) op = ast::BinaryOp::Sub;
         else if (current().kind == TokenKind::DoublePlus) op = ast::BinaryOp::Concat;
         else break;
         advance();
+        skipNewlines();
         ast::Expression right = parseMultiplicative();
         left = ast::Expression{ast::BinaryExpr{op, box(std::move(left)), box(std::move(right))}};
     }
@@ -786,12 +855,14 @@ ast::Expression Parser::parseAdditive() {
 ast::Expression Parser::parseMultiplicative() {
     ast::Expression left = parseCast();
     for (;;) {
+        if (compoundOperator()) break;
         ast::BinaryOp op;
         if (current().kind == TokenKind::Star) op = ast::BinaryOp::Mul;
         else if (current().kind == TokenKind::Slash) op = ast::BinaryOp::Div;
         else if (current().kind == TokenKind::Percent) op = ast::BinaryOp::Mod;
         else break;
         advance();
+        skipNewlines();
         ast::Expression right = parseCast();
         left = ast::Expression{ast::BinaryExpr{op, box(std::move(left)), box(std::move(right))}};
     }
@@ -844,6 +915,7 @@ ast::Expression Parser::parseUnary() {
 }
 
 ast::Expression Parser::parseTemplateString(const std::string& s) {
+    const Token literalToken = tokens_[position_ - 1];
     std::vector<ast::TemplateStringPart> parts;
     std::string literal;
 
@@ -869,12 +941,20 @@ ast::Expression Parser::parseTemplateString(const std::string& s) {
                 i++;
             }
 
+            if (depth != 0) errorAt(literalToken, "'$(' in this string is never closed with ')'");
+
             auto [innerExpr, format] = parseFormatSpec(exprStr);
 
-            lexer::Lexer subLexer(innerExpr, file_);
-            auto subTokens = subLexer.tokenize();
-            Parser subParser(subTokens, file_, innerExpr);
-            ast::Expression expr = subParser.parseExpression();
+            ast::Expression expr;
+            try {
+                lexer::Lexer subLexer(innerExpr, file_);
+                auto subTokens = subLexer.tokenize();
+                Parser subParser(subTokens, file_, innerExpr);
+                expr = subParser.parseExpression();
+                if (subParser.current().kind != TokenKind::Eof) subParser.error("unexpected text after the expression");
+            } catch (const CompileError& problem) {
+                errorAt(literalToken, std::string("in '$(") + exprStr + ")': " + problem.what());
+            }
 
             parts.push_back(ast::TemplateExprPart{box(std::move(expr)), format});
         } else {
@@ -944,6 +1024,26 @@ ast::Expression Parser::parseIndexOrSlice(const std::string& name) {
     return ast::Expression{ast::SliceExpr{name, std::move(low), std::move(high)}};
 }
 
+ast::Expression Parser::parsePostfix(ast::Expression expr) {
+    while (current().kind == TokenKind::Dot) {
+        advance();
+        if (current().kind != TokenKind::Identifier) error("expected member name after '.'");
+        std::string member = current().text;
+        advance();
+        if (current().kind != TokenKind::LeftParen) {
+            expr = ast::Expression{ast::FieldAccessExpr{box(std::move(expr)), member}};
+            continue;
+        }
+        advance();
+        ast::MethodCallExpr call;
+        call.member = member;
+        call.receiver = box(std::move(expr));
+        call.args = parseArgList();
+        expr = ast::Expression{std::move(call)};
+    }
+    return expr;
+}
+
 ast::Expression Parser::parsePrimary() {
     switch (current().kind) {
         case TokenKind::Number: {
@@ -1001,30 +1101,22 @@ ast::Expression Parser::parsePrimary() {
 
                 if (current().kind == TokenKind::LeftParen) {
                     advance();
-                    std::vector<ast::Expression> args = parseArgList();
                     ast::MethodCallExpr call;
                     call.object = name;
                     call.member = member;
-                    call.args = std::move(args);
-                    return ast::Expression{std::move(call)};
+                    call.args = parseArgList();
+                    return parsePostfix(ast::Expression{std::move(call)});
                 }
-                ast::Expression access{ast::FieldAccessExpr{box(ast::Expression{ast::IdentifierExpr{name}}), member}};
-                while (current().kind == TokenKind::Dot) {
-                    advance();
-                    if (current().kind != TokenKind::Identifier) error("expected field name after '.'");
-                    std::string field = current().text;
-                    advance();
-                    access = ast::Expression{ast::FieldAccessExpr{box(std::move(access)), field}};
-                }
-                return access;
+                return parsePostfix(
+                    ast::Expression{ast::FieldAccessExpr{box(ast::Expression{ast::IdentifierExpr{name}}), member}});
             }
 
             if (current().kind == TokenKind::LeftParen) {
                 advance();
-                return ast::Expression{ast::CallExpr{name, parseArgList()}};
+                return parsePostfix(ast::Expression{ast::CallExpr{name, parseArgList()}});
             }
 
-            if (current().kind == TokenKind::LBracket) return parseIndexOrSlice(name);
+            if (current().kind == TokenKind::LBracket) return parsePostfix(parseIndexOrSlice(name));
 
             if (current().kind == TokenKind::LeftBrace && !noStructLiteral_) {
                 advance();
@@ -1041,19 +1133,30 @@ ast::Expression Parser::parsePrimary() {
                     skipNewlines();
                 }
                 expect(TokenKind::RightBrace);
-                return ast::Expression{ast::StructLiteralExpr{name, std::move(fields)}};
+                return parsePostfix(ast::Expression{ast::StructLiteralExpr{name, std::move(fields)}});
             }
 
             return ast::Expression{ast::IdentifierExpr{name}};
         }
         case TokenKind::LeftParen: {
             advance();
+            skipNewlines();
+            bool saved = noStructLiteral_;
+            noStructLiteral_ = false;
             ast::Expression expr = parseExpression();
+            noStructLiteral_ = saved;
+            skipNewlines();
             expect(TokenKind::RightParen);
-            return expr;
+            return parsePostfix(std::move(expr));
         }
+        case TokenKind::LBracket:
+            error("array literals are not supported, declare 'var a [N]T' and set its elements");
+        case TokenKind::Semicolon:
+            error("';' is not used, end a statement with a new line");
+        case TokenKind::Colon:
+            error("unexpected ':' (to declare a variable write 'var name = value')");
         default:
-            error(std::string("unexpected token: ") + lexer::tokenKindName(current().kind));
+            error(std::string("expected an expression, found ") + lexer::tokenKindName(current().kind));
     }
 }
 
