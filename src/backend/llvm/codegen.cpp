@@ -1194,19 +1194,10 @@ struct Codegen::Impl {
             Type target = checker.resolveTypeString(n->targetType);
             return TypedValue{castValue(v, target), target};
         }
-        if (auto* n = std::get_if<ast::FieldAccessExpr>(&expr.node)) {
-            auto* id = std::get_if<ast::IdentifierExpr>(&n->object->node);
-            auto& lv = locals.at(id->name);
-            auto& fields = checker.structs().at(lv.type.structName);
-            size_t idx = 0;
-            Type fieldType{TypeKind::Unknown};
-            for (size_t i = 0; i < fields.size(); i++) {
-                if (fields[i].first == n->field) { idx = i; fieldType = fields[i].second; break; }
-            }
-            auto* structTy = structTypes.at(lv.type.structName);
-            auto* fieldPtr = builder.CreateStructGEP(structTy, lv.addr, unsigned(idx));
-            auto* loaded = builder.CreateLoad(llvmType(fieldType), fieldPtr);
-            return TypedValue{loaded, fieldType};
+        if (std::get_if<ast::FieldAccessExpr>(&expr.node)) {
+            auto address = genAddress(expr);
+            Type type = *address.type.pointee;
+            return TypedValue{builder.CreateLoad(llvmType(type), address.value), type};
         }
         if (auto* n = std::get_if<ast::FunctionLiteralExpr>(&expr.node)) {
             return genFunctionLiteral(*n);
@@ -1400,17 +1391,16 @@ struct Codegen::Impl {
             return;
         }
         if (auto* n = std::get_if<ast::FieldAssignmentStmt>(&stmt.node)) {
-            auto* id = std::get_if<ast::IdentifierExpr>(&n->object.node);
-            auto& lv = locals.at(id->name);
-            auto& fields = checker.structs().at(lv.type.structName);
+            auto val = genExpr(n->value);
+            auto object = genAddress(n->object);
+            std::string structName = object.type.pointee->structName;
+            auto& fields = checker.structs().at(structName);
             size_t idx = 0;
             Type fieldType{TypeKind::Unknown};
             for (size_t i = 0; i < fields.size(); i++) {
                 if (fields[i].first == n->field) { idx = i; fieldType = fields[i].second; break; }
             }
-            auto* structTy = structTypes.at(lv.type.structName);
-            auto* fieldPtr = builder.CreateStructGEP(structTy, lv.addr, unsigned(idx));
-            auto val = genExpr(n->value);
+            auto* fieldPtr = builder.CreateStructGEP(structTypes.at(structName), object.value, unsigned(idx));
             auto* toStore = coerceValue(val, fieldType);
             emitDrop(fieldPtr, fieldType);
             builder.CreateStore(toStore, fieldPtr);

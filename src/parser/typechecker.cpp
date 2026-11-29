@@ -825,8 +825,10 @@ void TypeChecker::checkStatement(ast::Statement& stmt) {
     if (auto* n = std::get_if<ast::FieldAssignmentStmt>(&stmt.node)) {
         Type objType = checkExpression(n->object);
         Type valueType = checkExpression(n->value);
-        requireMutable(placeRoot(n->object), "modify");
+        std::string root = placeRoot(n->object);
+        requireMutable(root, "modify");
         consume(n->value, valueType);
+        if (!root.empty()) useVar(root);
         if (objType.kind != TypeKind::Struct || objType.isSlice()) {
             addError("field assignment requires a struct type, got " + objType.toString());
             return;

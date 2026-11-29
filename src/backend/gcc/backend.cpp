@@ -1286,18 +1286,10 @@ struct GccBackend::Impl {
             Type target = checker.resolveTypeString(n->targetType);
             return TypedValue{castValue(v, target), target};
         }
-        if (auto* n = std::get_if<ast::FieldAccessExpr>(&expr.node)) {
-            auto* id = std::get_if<ast::IdentifierExpr>(&n->object->node);
-            auto& lv = locals.at(id->name);
-            auto& fields = checker.structs().at(lv.type.structName);
-            size_t idx = 0;
-            Type fieldType{TypeKind::Unknown};
-            for (size_t i = 0; i < fields.size(); i++) {
-                if (fields[i].first == n->field) { idx = i; fieldType = fields[i].second; break; }
-            }
-            auto* field = gcc_jit_struct_get_field(structTypes.at(lv.type.structName), idx);
-            auto* fieldLv = gcc_jit_lvalue_access_field(accessLocal(lv), loc, field);
-            return TypedValue{gcc_jit_lvalue_as_rvalue(fieldLv), fieldType};
+        if (std::get_if<ast::FieldAccessExpr>(&expr.node)) {
+            auto address = genAddress(expr);
+            Type type = *address.type.pointee;
+            return TypedValue{loadFrom(address.value, gccType(type)), type};
         }
         if (auto* n = std::get_if<ast::FunctionLiteralExpr>(&expr.node)) {
             return genFunctionLiteral(*n);
@@ -1530,18 +1522,20 @@ struct GccBackend::Impl {
             return;
         }
         if (auto* n = std::get_if<ast::FieldAssignmentStmt>(&stmt.node)) {
-            auto* id = std::get_if<ast::IdentifierExpr>(&n->object.node);
-            auto& lv = locals.at(id->name);
-            auto& fields = checker.structs().at(lv.type.structName);
+            auto val = genExpr(n->value);
+            gcc_jit_rvalue* computed = materialize(val.value, gcc_jit_rvalue_get_type(val.value));
+            auto object = genAddress(n->object);
+            Type objectType = *object.type.pointee;
+            auto& fields = checker.structs().at(objectType.structName);
             size_t idx = 0;
             Type fieldType{TypeKind::Unknown};
             for (size_t i = 0; i < fields.size(); i++) {
                 if (fields[i].first == n->field) { idx = i; fieldType = fields[i].second; break; }
             }
-            auto* field = gcc_jit_struct_get_field(structTypes.at(lv.type.structName), idx);
-            auto val = genExpr(n->value);
-            auto* toStore = materialize(coerceValue(val, fieldType), gccType(fieldType));
-            auto* target = gcc_jit_lvalue_access_field(accessLocal(lv), loc, field);
+            auto* toStore = materialize(coerceValue(TypedValue{computed, val.type}, fieldType), gccType(fieldType));
+            auto* typed = bitcast(object.value, gcc_jit_type_get_pointer(gccType(objectType)));
+            auto* field = gcc_jit_struct_get_field(structTypes.at(objectType.structName), idx);
+            auto* target = gcc_jit_rvalue_dereference_field(typed, loc, field);
             emitDrop(gcc_jit_lvalue_get_address(target, loc), fieldType);
             gcc_jit_block_add_assignment(curBlock, loc, target, toStore);
             return;

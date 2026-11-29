@@ -473,10 +473,9 @@ ast::Statement Parser::parseStatementBody() {
             if (peek(1).kind == TokenKind::Assign || peek(1).kind == TokenKind::LBracket) {
                 return parseAssignmentLike();
             }
-            if (peek(1).kind == TokenKind::Dot && peek(2).kind == TokenKind::Identifier &&
-                peek(3).kind == TokenKind::Assign) {
-                return parseAssignmentLike();
-            }
+            size_t path = 1;
+            while (peek(path).kind == TokenKind::Dot && peek(path + 1).kind == TokenKind::Identifier) path += 2;
+            if (path > 1 && peek(path).kind == TokenKind::Assign) return parseAssignmentLike();
             return ast::Statement{ast::ExpressionStmt{parseExpression()}};
         }
         default:
@@ -524,14 +523,18 @@ ast::Statement Parser::parseAssignmentLike() {
     advance();
 
     if (current().kind == TokenKind::Dot) {
-        advance();
-        if (current().kind != TokenKind::Identifier) error("expected field name");
-        std::string field = current().text;
-        advance();
+        ast::Expression object{ast::IdentifierExpr{name}};
+        std::string field;
+        while (current().kind == TokenKind::Dot) {
+            advance();
+            if (current().kind != TokenKind::Identifier) error("expected field name");
+            if (!field.empty()) object = ast::Expression{ast::FieldAccessExpr{box(std::move(object)), field}};
+            field = current().text;
+            advance();
+        }
         expect(TokenKind::Assign);
         ast::Expression value = parseExpression();
-        return ast::Statement{ast::FieldAssignmentStmt{
-            ast::Expression{ast::IdentifierExpr{name}}, field, std::move(value)}};
+        return ast::Statement{ast::FieldAssignmentStmt{std::move(object), field, std::move(value)}};
     }
 
     if (current().kind == TokenKind::LBracket) {
@@ -1003,8 +1006,15 @@ ast::Expression Parser::parsePrimary() {
                     call.args = std::move(args);
                     return ast::Expression{std::move(call)};
                 }
-                return ast::Expression{ast::FieldAccessExpr{
-                    box(ast::Expression{ast::IdentifierExpr{name}}), member}};
+                ast::Expression access{ast::FieldAccessExpr{box(ast::Expression{ast::IdentifierExpr{name}}), member}};
+                while (current().kind == TokenKind::Dot) {
+                    advance();
+                    if (current().kind != TokenKind::Identifier) error("expected field name after '.'");
+                    std::string field = current().text;
+                    advance();
+                    access = ast::Expression{ast::FieldAccessExpr{box(std::move(access)), field}};
+                }
+                return access;
             }
 
             if (current().kind == TokenKind::LeftParen) {
