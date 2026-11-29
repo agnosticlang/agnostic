@@ -1451,7 +1451,10 @@ struct GccBackend::Impl {
         if (auto* n = std::get_if<ast::StringIndexExpr>(&expr.node)) {
             auto str = genExpr(*n->str);
             auto idx = genExpr(*n->index);
-            auto* elemLv = gcc_jit_context_new_array_access(ctxt, loc, str.value, toI64(idx));
+            auto* text = materialize(str.value, gccType(str.type));
+            auto* position = callRt("agn_rt_check_string_index", i64Ty, {ptrTy, i64Ty},
+                                    {bitcast(text, ptrTy), toI64(idx)});
+            auto* elemLv = gcc_jit_context_new_array_access(ctxt, loc, text, position);
             return TypedValue{gcc_jit_lvalue_as_rvalue(elemLv), Type{TypeKind::U8}};
         }
         if (auto* n = std::get_if<ast::AddressOfExpr>(&expr.node)) {

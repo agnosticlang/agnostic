@@ -51,6 +51,8 @@ error: variable 'countr' not declared (did you mean 'counter'?) (in main)
 
 Suggestions are Levenshtein-distance based and only appear when a close-enough candidate exists: undeclared variables (checked against locals and top-level functions in scope), unknown struct fields, and unknown struct names. For `object.member(...)`, the compiler first checks whether `object` itself is a known module, struct-typed variable, or import (`stdi.Println` suggests `stdio`); if `object` resolves but `member` does not, it suggests among that struct's or module's own members, including struct fields holding a function value alongside actual methods (`p.writ(...)` suggests the field `write`).
 
+Two runtime failures are reported by the program itself: `fatal error: stack overflow` for a recursion that is too deep, and `fatal error: invalid memory access`, which a wrong raw pointer in `unsafe` code can cause. Both exit with code 2. They are reported on Linux and Windows.
+
 ## Building the compiler from source
 
 ```sh

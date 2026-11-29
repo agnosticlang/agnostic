@@ -329,6 +329,12 @@ for backend in llvm gcc; do
     expect_limited_run syntax "scripts/testdata/syntax_test.agn" "$syntax_output" "$backend" 8192
 done
 expect_windows_run syntax "scripts/testdata/syntax_test.agn" "$syntax_output"
+
+chars_output="$(printf '97\n141\n252\n121\ndistance 25')"
+for backend in llvm gcc; do
+    expect_limited_run chars "scripts/testdata/chars_test.agn" "$chars_output" "$backend"
+done
+expect_windows_run chars "scripts/testdata/chars_test.agn" "$chars_output"
 expect_fatal array_oob "scripts/testdata/array_oob_test.agn" "fatal error: index out of range" 2
 expect_fatal div_zero "scripts/testdata/div_zero_test.agn" "fatal error: division by zero" 2
 expect_fatal div_overflow "scripts/testdata/div_overflow_test.agn" "fatal error: integer overflow in division" 2
@@ -490,7 +496,7 @@ expect_reject unclosed_block "scripts/testdata/reject/unclosed_block.agn" "this 
 expect_reject unknown_escape "scripts/testdata/reject/unknown_escape.agn" "unknown escape '\\q'"
 expect_reject big_literal "scripts/testdata/reject/big_literal.agn" "integer literal is too large"
 expect_reject bad_number "scripts/testdata/reject/bad_number.agn" "invalid number"
-expect_reject char_literal "scripts/testdata/reject/char_literal.agn" "character literals are not supported"
+expect_reject char_literal "scripts/testdata/reject/char_literal.agn" "invalid character literal"
 expect_reject semicolon "scripts/testdata/reject/semicolon.agn" "';' is not used"
 expect_reject short_declaration "scripts/testdata/reject/short_declaration.agn" "write 'var name = value'"
 expect_reject increment "scripts/testdata/reject/increment.agn" "to add one write 'i += 1'"
@@ -507,4 +513,9 @@ expect_reject template_expression "scripts/testdata/reject/template_expression.a
 expect_reject chain_readonly "scripts/testdata/reject/chain_readonly.agn" "cannot call a 'mut' method on 'o'"
 expect_reject chain_exclusive "scripts/testdata/reject/chain_exclusive.agn" "conflicting access"
 expect_reject chain_move "scripts/testdata/reject/chain_move.agn" "cannot move a field out of its owner"
+expect_fatal string_oob "scripts/testdata/string_oob_test.agn" "fatal error: index out of range" 2
+expect_fatal stack_overflow "scripts/testdata/stack_overflow_test.agn" "fatal error: stack overflow (is a recursion too deep?)" 2
+expect_fatal memory_fault "scripts/testdata/memory_fault_test.agn" "fatal error: invalid memory access" 2
+expect_reject string_write "scripts/testdata/reject/string_write.agn" "strings cannot be modified"
+expect_reject spaced_compound "scripts/testdata/reject/spaced_compound.agn" "expected an expression"
 exit $fail

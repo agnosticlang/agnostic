@@ -336,6 +336,7 @@ void TypeChecker::checkParameterType(const Type& type, ast::ParamMode mode) {
 }
 
 void TypeChecker::registerStruct(const ast::StructDecl& decl) {
+    std::string savedPrefix = currentModulePrefix_;
     currentModulePrefix_ = decl.module;
     std::vector<std::pair<std::string, Type>> fields;
     for (auto& f : decl.fields) {
@@ -346,7 +347,7 @@ void TypeChecker::registerStruct(const ast::StructDecl& decl) {
         rejectSlice(fields.back().second, "stored in a struct field");
     }
     structs_[decl.name] = std::move(fields);
-    currentModulePrefix_.clear();
+    currentModulePrefix_ = savedPrefix;
 }
 
 bool TypeChecker::structContains(const std::string& outer, const std::string& target,
@@ -596,7 +597,8 @@ Type TypeChecker::unifyOperands(ast::BinaryExpr& bin, const Type& l, const Type&
 }
 
 void TypeChecker::addError(const std::string& message) {
-    errors_.push_back(TypeError{message, currentFunction_, currentLine_, currentColumn_, currentModulePrefix_});
+    errors_.push_back(TypeError{monomorphizer_.sourceNames(message), monomorphizer_.sourceNames(currentFunction_),
+                                currentLine_, currentColumn_, currentModulePrefix_});
 }
 
 std::string TypeChecker::didYouMean(const std::string& name, const std::vector<std::string>& candidates) const {
@@ -893,6 +895,10 @@ void TypeChecker::checkStatement(ast::Statement& stmt) {
             auto target = elementPointer(n->name, *varType, std::make_unique<ast::Expression>(std::move(n->index)));
             ast::PointerAssignmentStmt store{std::move(target), std::move(n->value)};
             stmt.node = std::move(store);
+            return;
+        }
+        if (varType->kind == TypeKind::String) {
+            addError("strings cannot be modified, build a new string with '++'");
             return;
         }
         if (varType->kind != TypeKind::Array) { addError("cannot index into non-array type " + varType->toString()); return; }
@@ -1314,6 +1320,13 @@ Type TypeChecker::checkIndex(ast::Expression& expr) {
         auto pointer = boxed(elementPointer(access.name, *varType, std::move(access.index)));
         expr.node = ast::DerefExpr{std::move(pointer)};
         return *varType->elementType;
+    }
+    if (varType->kind == TypeKind::String) {
+        checkIntegerBound(indexType, "string index");
+        auto text = boxed(ast::Expression{ast::IdentifierExpr{access.name}});
+        auto index = std::move(access.index);
+        expr.node = ast::StringIndexExpr{std::move(text), std::move(index)};
+        return Type{TypeKind::U8};
     }
     if (!indexType.isNumeric()) addError("array index must be numeric, got " + indexType.toString());
     if (varType->kind != TypeKind::Array) {

@@ -137,7 +137,7 @@ There is no operator overloading.
 
 ## Literals
 
-Integer literals are decimal (`42`), hexadecimal (`0x2A`), or binary (`0b101010`). There are no octal literals or digit separators. A literal larger than `9223372036854775807` is a compile error. There are no character and array literals. A literal with a decimal point (`3.14`) is an `f64` literal; see [Types](/en/types/). `true` and `false` are `bool` literals.
+Integer literals are decimal (`42`), hexadecimal (`0x2A`), or binary (`0b101010`). There are no octal literals or digit separators. A literal larger than `9223372036854775807` is a compile error. A character literal such as `'a'` is an integer literal with the code of one ASCII character. It accepts the `\n`, `\t`, `\r`, `\0`, `\\`, `\'`, and `\"` escapes. There are no array literals. A literal with a decimal point (`3.14`) is an `f64` literal; see [Types](/en/types/). `true` and `false` are `bool` literals.
 
 String literals are double-quoted with `\n`, `\t`, `\r`, `\\`, `\"`, and `\'` escapes. Any other escape is a compile error, and a string literal is at most 65535 bytes:
 
@@ -145,7 +145,7 @@ String literals are double-quoted with `\n`, `\t`, `\r`, `\\`, `\"`, and `\'` es
 var s string = "line one\nline two"
 ```
 
-A string can be indexed to get the byte at that position, as an integer:
+A string can be indexed to get the byte at that position, as a `u8`. An index outside the string stops the program with `fatal error: index out of range`. Strings cannot be modified through an index.
 
 ```agn
 var c int = "hello"[0]   // 104, the byte value of 'h'

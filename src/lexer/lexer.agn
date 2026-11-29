@@ -285,6 +285,52 @@ func readStringLiteral(source string, pos int) TokenInfo {
     return TokenInfo{kind: 16, end: i, number: 0, floatValue: 0.0, text: text}
 }
 
+func escapedByte(escape int) int {
+    if escape == 110 {
+        return 10
+    }
+    if escape == 116 {
+        return 9
+    }
+    if escape == 114 {
+        return 13
+    }
+    if escape == 48 {
+        return 0
+    }
+    if escape == 92 || escape == 34 || escape == 39 {
+        return escape
+    }
+    return -1
+}
+
+func readCharLiteral(source string, pos int) TokenInfo {
+    var n int = string.len(source)
+    var at int = pos + 1
+    if at >= n {
+        return failedNumber(-4, at)
+    }
+    var value int = byteAt(source, at)
+    if value == 39 || value == 10 || value > 127 {
+        return failedNumber(-4, at)
+    }
+    if value == 92 {
+        at = at + 1
+        if at >= n {
+            return failedNumber(-4, at)
+        }
+        value = escapedByte(byteAt(source, at))
+        if value < 0 {
+            return failedNumber(-4, at)
+        }
+    }
+    at = at + 1
+    if at >= n || byteAt(source, at) != 39 {
+        return failedNumber(-4, at)
+    }
+    return TokenInfo{kind: 14, end: at + 1, number: value, floatValue: 0.0, text: ""}
+}
+
 func classify(source string, pos int) TokenInfo {
     var n int = string.len(source)
     if pos >= n {
@@ -294,6 +340,9 @@ func classify(source string, pos int) TokenInfo {
 
     if c == 10 {
         return TokenInfo{kind: 51, end: pos + 1, number: 0, floatValue: 0.0, text: ""}
+    }
+    if c == 39 {
+        return readCharLiteral(source, pos)
     }
     if c == 43 {
         if pos + 1 < n && byteAt(source, pos + 1) == 43 {

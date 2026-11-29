@@ -496,7 +496,14 @@ void Parser::rejectIncrement() const {
 }
 
 std::optional<ast::BinaryOp> Parser::compoundOperator() const {
-    if (peek(1).kind != TokenKind::Assign) return std::nullopt;
+    size_t width = current().kind == TokenKind::DoublePlus || current().kind == TokenKind::LShift ||
+                           current().kind == TokenKind::RShift
+                       ? 2
+                       : 1;
+    if (peek(1).kind != TokenKind::Assign || peek(1).line != current().line ||
+        peek(1).column != current().column + width) {
+        return std::nullopt;
+    }
     switch (current().kind) {
         case TokenKind::Plus: return ast::BinaryOp::Add;
         case TokenKind::Minus: return ast::BinaryOp::Sub;

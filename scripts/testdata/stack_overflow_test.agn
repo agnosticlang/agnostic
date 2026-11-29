@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+func depth(n int) -> int {
+    var pad [32]int
+    pad[n % 32] = n
+    return depth(n + 1) + pad[0]
+}
+
+func main() {
+    stdio.Println(depth(0))
+}

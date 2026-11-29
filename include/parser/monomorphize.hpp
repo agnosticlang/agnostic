@@ -27,6 +27,7 @@ public:
     const ast::Function* functionTemplate(const std::string& name) const;
     const ast::Function* methodTemplate(const std::string& structName, const std::string& method) const;
     const GenericOrigin* structOrigin(const std::string& structName) const;
+    std::string sourceNames(std::string text) const;
 
     std::optional<std::string> instantiate(const ast::Function& tmpl, const std::vector<std::string>& typeArgs);
     std::optional<std::string> instantiateExplicit(const ast::Function& tmpl, std::vector<ast::Expression>& callArgs);

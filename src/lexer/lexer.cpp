@@ -81,7 +81,9 @@ std::vector<Token> Lexer::tokenize() {
         if (kind == -3) fail("invalid number");
         if (kind < 0) {
             char ch = pos < input_.size() ? input_[pos] : '\0';
-            if (ch == '\'') fail("character literals are not supported, use the character code, e.g. 97 for 'a'");
+            if (ch == '\'') {
+                fail("invalid character literal, write one ASCII character or an escape, e.g. 'a' or '\\n'");
+            }
             fail(std::string("unexpected character: '") + ch + "'");
         }
         Token t;

@@ -425,7 +425,8 @@ std::string instantiateStruct(const std::string& name, const std::vector<std::st
     st.registered.insert(mangled);
 
     st.origins[mangled] = GenericOrigin{name, args};
-    st.newStructs.push_back(ast::StructDecl{mangled, {}, std::move(concreteFields)});
+    st.newStructs.push_back(
+        ast::StructDecl{mangled, {}, std::move(concreteFields), tmpl.line, tmpl.column, tmpl.module});
     return mangled;
 }
 
@@ -874,6 +875,25 @@ std::optional<std::string> Monomorphizer::instantiateExplicit(const ast::Functio
     auto mangled = instantiateCallArgs(tmpl, callArgs, impl_->state);
     if (impl_->state.errors.size() != errorsBefore) return std::nullopt;
     return mangled;
+}
+
+std::string Monomorphizer::sourceNames(std::string text) const {
+    for (;;) {
+        size_t at = std::string::npos;
+        const std::string* mangled = nullptr;
+        const GenericOrigin* origin = nullptr;
+        for (auto& [name, from] : impl_->state.origins) {
+            size_t found = text.find(name);
+            if (found == std::string::npos || (mangled && name.size() <= mangled->size())) continue;
+            at = found;
+            mangled = &name;
+            origin = &from;
+        }
+        if (!mangled) return text;
+        std::string readable = origin->name + "<";
+        for (size_t i = 0; i < origin->args.size(); i++) readable += (i ? "," : "") + origin->args[i];
+        text.replace(at, mangled->size(), readable + ">");
+    }
 }
 
 std::vector<ast::StructDecl> Monomorphizer::takeStructs() { return std::exchange(impl_->state.newStructs, {}); }

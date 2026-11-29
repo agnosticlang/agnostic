@@ -1322,7 +1322,10 @@ struct Codegen::Impl {
         if (auto* n = std::get_if<ast::StringIndexExpr>(&expr.node)) {
             auto str = genExpr(*n->str);
             auto idx = genExpr(*n->index);
-            auto* bytePtr = builder.CreateGEP(i8Ty, str.value, {toI64(idx)});
+            auto* checkTy = llvm::FunctionType::get(i64Ty, {llvm::PointerType::getUnqual(ctx), i64Ty}, false);
+            auto* position = builder.CreateCall(getRtFn("agn_rt_check_string_index", checkTy),
+                                                {str.value, toI64(idx)});
+            auto* bytePtr = builder.CreateGEP(i8Ty, str.value, {position});
             auto* byte = builder.CreateLoad(i8Ty, bytePtr);
             return TypedValue{byte, Type{TypeKind::U8}};
         }
