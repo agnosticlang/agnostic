@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
 #include "pkg/git.hpp"
 
-#include "pkg/cache.hpp"
 #include "pkg/error.hpp"
+#include "pkg/temporary.hpp"
 
 #include <git2.h>
 
@@ -116,16 +116,10 @@ std::map<Version, std::string> listVersions(const std::string& url) {
 void checkout(const std::string& url, const Version& version, const std::string& commit, const fs::path& destination,
               const fs::path& temporary) {
     ensureLibrary();
-    struct Scratch {
-        fs::path path;
-        ~Scratch() {
-            std::error_code ec;
-            fs::remove_all(path, ec);
-        }
-    } scratch{makeTemporaryDirectory(temporary)};
+    TemporaryDirectory scratch(temporary);
 
     Handle<git_repository, git_repository_free> repository;
-    require(git_repository_init(&repository.pointer, (scratch.path / "git").c_str(), 1),
+    require(git_repository_init(&repository.pointer, (scratch.path() / "git").c_str(), 1),
             "could not create a repository in the cache");
     Handle<git_remote, git_remote_free> remote;
     require(git_remote_create_anonymous(&remote.pointer, repository.pointer, url.c_str()),
@@ -152,10 +146,10 @@ void checkout(const std::string& url, const Version& version, const std::string&
     require(git_commit_tree(&tree.pointer, reinterpret_cast<git_commit*>(found.pointer)),
             "could not read " + version.tag() + " of " + url);
 
-    extract(repository.pointer, tree.pointer, scratch.path / "files", 0);
+    extract(repository.pointer, tree.pointer, scratch.path() / "files", 0);
     fs::create_directories(destination.parent_path());
     std::error_code ec;
-    fs::rename(scratch.path / "files", destination, ec);
+    fs::rename(scratch.path() / "files", destination, ec);
     if (ec && !fs::is_directory(destination)) {
         throw Error("could not store " + destination.string() + ": " + ec.message());
     }

@@ -11,6 +11,7 @@
 #include "parser/monomorphize.hpp"
 #include "parser/typechecker.hpp"
 #include "pkg/error.hpp"
+#include "pkg/temporary.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -65,22 +66,6 @@ bool wouldOverwrite(const std::string& output, const std::string& source) {
     std::error_code ec;
     return fs::equivalent(output, source, ec);
 }
-
-struct TemporaryDirectory {
-    fs::path path;
-    bool keep = false;
-
-    TemporaryDirectory() {
-        std::string pattern = (fs::temp_directory_path() / "agnostic-XXXXXX").string();
-        if (!mkdtemp(pattern.data())) throw pkg::Error("could not create a temporary directory");
-        path = pattern;
-    }
-
-    ~TemporaryDirectory() {
-        std::error_code ec;
-        if (!keep) fs::remove_all(path, ec);
-    }
-};
 
 } // namespace
 
@@ -165,8 +150,8 @@ int compile(const CompileRequest& request) {
         return 1;
     }
     if (library) {
-        TemporaryDirectory work;
-        compileNative(natives, request.packages, targetOs, findNativeHeaders(exeDir), work.path);
+        pkg::TemporaryDirectory work;
+        compileNative(natives, request.packages, targetOs, findNativeHeaders(exeDir), work.path());
         if (!request.quiet) std::cout << "Checked library '" << request.packages.front().name << "'\n";
         return 0;
     }
@@ -187,8 +172,8 @@ int compile(const CompileRequest& request) {
         std::cerr << "error: the output '" << linkedPath << "' is a folder, pass another path with -o\n";
         return 1;
     }
-    TemporaryDirectory work;
-    std::string objPath = compileOnly ? finalOutput + objectName : (work.path / ("program" + objectName)).string();
+    pkg::TemporaryDirectory work;
+    std::string objPath = compileOnly ? finalOutput + objectName : (work.path() / ("program" + objectName)).string();
     for (auto& unit : mainUnits) {
         if (wouldOverwrite(compileOnly ? objPath : linkedPath, unit.file)) {
             std::cerr << "error: the output would overwrite the source file '" << unit.file
@@ -200,7 +185,7 @@ int compile(const CompileRequest& request) {
         std::cerr << "error: '-c' cannot be used with modules that contain C++\n";
         return 1;
     }
-    auto nativeObjects = compileNative(natives, request.packages, targetOs, findNativeHeaders(exeDir), work.path);
+    auto nativeObjects = compileNative(natives, request.packages, targetOs, findNativeHeaders(exeDir), work.path());
     std::string codegenError;
     if (backend == "gcc") {
         agn::backend::gcc::GccBackend codegen(checker, fs::path(sourceFile).filename().string());
@@ -255,7 +240,7 @@ int compile(const CompileRequest& request) {
         linkArgs.push_back("-Wl,--end-group");
     }
     if (!runTool(linkArgs)) {
-        work.keep = true;
+        work.keep();
         std::cerr << "error: linking failed (object file kept at " << objPath << ")\n";
         return 1;
     }

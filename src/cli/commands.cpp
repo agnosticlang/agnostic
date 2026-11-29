@@ -8,6 +8,7 @@
 #include "pkg/edit.hpp"
 #include "pkg/error.hpp"
 #include "pkg/project.hpp"
+#include "pkg/temporary.hpp"
 #include "pkg/toml.hpp"
 
 #include <iostream>
@@ -24,17 +25,6 @@ namespace fs = std::filesystem;
 namespace agn::cli {
 
 namespace {
-
-struct Scratch {
-    fs::path path = pkg::makeTemporaryDirectory(fs::temp_directory_path());
-    Scratch() = default;
-    Scratch(const Scratch&) = delete;
-    Scratch& operator=(const Scratch&) = delete;
-    ~Scratch() {
-        std::error_code ec;
-        fs::remove_all(path, ec);
-    }
-};
 
 struct ProjectBuild {
     CompileRequest request;
@@ -75,7 +65,7 @@ pkg::ResolveOptions resolveOptions(const Options& options) {
     return out;
 }
 
-ProjectBuild prepare(const Options& options, const Scratch& scratch) {
+ProjectBuild prepare(const Options& options, const pkg::TemporaryDirectory& scratch) {
     ProjectBuild build;
     build.root = pkg::findProjectRoot(fs::current_path());
     auto project = pkg::loadProject(build.root, resolveOptions(options));
@@ -83,7 +73,7 @@ ProjectBuild prepare(const Options& options, const Scratch& scratch) {
         build.request.packages.push_back(
             PackageLayout{package.manifest.name, package.root, package.dependencies, true, {}, {}});
     }
-    runBuildScripts(project, build.request.packages, build.root / pkg::kManifestName, scratch.path);
+    runBuildScripts(project, build.request.packages, build.root / pkg::kManifestName, scratch.path());
 
     auto files = sourceFiles(build.root);
     std::erase_if(files, [](const fs::path& file) { return file.filename() == kBuildScriptName; });
@@ -186,16 +176,16 @@ int runInit(const Options& options) {
 }
 
 int runBuild(const Options& options) {
-    Scratch scratch;
+    pkg::TemporaryDirectory scratch;
     return compile(prepare(options, scratch).request);
 }
 
 int runRun(const Options& options) {
     if (options.targetOs != "linux") throw pkg::Error("'run' can only run programs built for linux");
-    Scratch scratch;
+    pkg::TemporaryDirectory scratch;
     auto build = prepare(options, scratch);
     if (build.request.mainFiles.empty()) throw pkg::Error("a library cannot be run");
-    build.request.output = scratch.path / "program";
+    build.request.output = scratch.path() / "program";
     build.request.quiet = true;
     int status = compile(build.request);
     return status == 0 ? execute(build.request.output, options.programArguments) : status;

@@ -8,8 +8,6 @@
 #include <cstdlib>
 #include <vector>
 
-#include <stdlib.h>
-
 namespace fs = std::filesystem;
 
 namespace agn::pkg {
@@ -20,13 +18,6 @@ fs::path cacheDirectory() {
     const char* home = std::getenv("HOME");
     if (home && fs::path(home).is_absolute()) return fs::path(home) / ".cache" / "agnostic";
     throw Error("no cache folder: set XDG_CACHE_HOME or HOME to an absolute path");
-}
-
-fs::path makeTemporaryDirectory(const fs::path& parent) {
-    fs::create_directories(parent);
-    std::string pattern = (parent / "agnostic-XXXXXX").string();
-    if (!mkdtemp(pattern.data())) throw Error("could not create a temporary folder in " + parent.string());
-    return pattern;
 }
 
 void pruneOldest(const fs::path& directory, uintmax_t limit) {

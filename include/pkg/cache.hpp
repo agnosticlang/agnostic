@@ -10,8 +10,6 @@ namespace agn::pkg {
 
 std::filesystem::path cacheDirectory();
 
-std::filesystem::path makeTemporaryDirectory(const std::filesystem::path& parent);
-
 void pruneOldest(const std::filesystem::path& directory, uintmax_t limit);
 
 bool cleanCache(const std::filesystem::path& cache);
