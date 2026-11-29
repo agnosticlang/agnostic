@@ -64,10 +64,8 @@ fs::path findModuleFile(const std::string& name, const fs::path& sourceDir, cons
         AGNOSTIC_SOURCE_STDLIB_DIR,
     };
     for (auto& dir : searchDirs) {
-        for (auto ext : {".agn", ".per"}) {
-            fs::path candidate = dir / (name + ext);
-            if (fs::exists(candidate)) return candidate;
-        }
+        fs::path candidate = dir / (name + ".agn");
+        if (fs::exists(candidate)) return candidate;
     }
     return {};
 }
