@@ -64,7 +64,7 @@ public:
     };
 
     explicit TypeChecker(Monomorphizer& monomorphizer, std::string targetOs = "linux",
-                         std::string targetArch = "x86_64", std::string memMode = "arc");
+                         std::string targetArch = "x86_64");
 
     bool checkProgram(ast::Program& program);
     const std::vector<TypeError>& errors() const { return errors_; }
@@ -205,7 +205,6 @@ private:
 
     std::string targetOs_;
     std::string targetArch_;
-    std::string memMode_;
 
     ast::Program* program_ = nullptr;
     std::unique_ptr<ComptimeEvaluator> comptimeEval_;

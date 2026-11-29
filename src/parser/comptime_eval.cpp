@@ -28,8 +28,8 @@ bool ComptimeValue::truthy() const {
     return false;
 }
 
-ComptimeEvaluator::ComptimeEvaluator(ast::Program& program, std::string targetOs, std::string targetArch, std::string memMode)
-    : program_(program), targetOs_(std::move(targetOs)), targetArch_(std::move(targetArch)), memMode_(std::move(memMode)) {
+ComptimeEvaluator::ComptimeEvaluator(ast::Program& program, std::string targetOs, std::string targetArch)
+    : program_(program), targetOs_(std::move(targetOs)), targetArch_(std::move(targetArch)) {
     scopes_.emplace_back();
 }
 
@@ -149,7 +149,6 @@ std::optional<ComptimeValue> ComptimeEvaluator::eval(const ast::Expression& expr
     if (auto* n = std::get_if<ast::IdentifierExpr>(&expr.node)) {
         if (n->name == "TARGET_OS") return ComptimeValue::makeString(targetOs_);
         if (n->name == "TARGET_ARCH") return ComptimeValue::makeString(targetArch_);
-        if (n->name == "MEM_MODE") return ComptimeValue::makeString(memMode_);
         if (auto v = lookup(n->name)) return v;
         fail("cannot evaluate at compile time: '" + n->name + "' is not a compile-time constant");
         return std::nullopt;

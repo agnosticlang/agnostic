@@ -91,7 +91,6 @@ constants — arithmetic, function calls, and combinations with `&&`/`||`/`!` al
 
 - `TARGET_OS`: the value of `--target-os=` (`linux`, `freebsd`, `windows`, or `hurd`).
 - `TARGET_ARCH`: the target architecture (`x86_64`).
-- `MEM_MODE`: the value of `--mem=` (`arc`, `manual`, or `orc`).
 
 ## Generic functions
 

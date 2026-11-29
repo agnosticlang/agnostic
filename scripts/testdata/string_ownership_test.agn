@@ -65,7 +65,7 @@ func work() int {
 }
 
 func main() {
-    stdio.PrintlnStr(greetTwice("orc"))
+    stdio.PrintlnStr(greetTwice("own"))
 
     var l Labeled = makeLabel(42)
     stdio.PrintlnStr(l.label)

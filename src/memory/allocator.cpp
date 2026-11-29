@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
-#include "memory/manual/allocator.hpp"
+#include "memory/allocator.hpp"
 #if defined(AGN_TARGET_FREEBSD)
 #include "platform/freebsd/platform.hpp"
 #elif defined(AGN_TARGET_WINDOWS)
@@ -11,7 +11,7 @@
 #include "platform/linux/platform.hpp"
 #endif
 
-namespace agn::memory::manual {
+namespace agn::memory {
 
 namespace {
 
@@ -147,4 +147,4 @@ void free(void* ptr) {
     markFree(b, size);
 }
 
-} // namespace agn::memory::manual
+} // namespace agn::memory

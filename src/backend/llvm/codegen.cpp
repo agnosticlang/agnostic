@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
 #include "backend/llvm/codegen.hpp"
-#include "parser/escape.hpp"
 
 #include <llvm/Config/llvm-config.h>
 #include <llvm/IR/BasicBlock.h>
@@ -55,7 +54,6 @@ struct LocalVar {
 
 struct Codegen::Impl {
     agn::parser::TypeChecker& checker;
-    MemMode mode;
     std::string targetOs;
     llvm::LLVMContext ctx;
     std::unique_ptr<llvm::Module> mod;
@@ -78,15 +76,13 @@ struct Codegen::Impl {
     llvm::Value* curEnv = nullptr;
     Type curReturnType{TypeKind::Void};
     bool curIsMain = false;
-    bool curOwnsRegion = true;
     std::string currentModulePrefix;
     std::vector<std::pair<llvm::BasicBlock*, llvm::BasicBlock*>> loopStack; // {continueTarget, breakTarget}
     std::unordered_map<std::string, LocalVar> locals;
-    std::vector<llvm::Value*> arcTrackedClosures;
     std::unordered_set<std::string> capturedInCurrentFn;
 
-    Impl(agn::parser::TypeChecker& c, MemMode m, const std::string& name, const std::string& os)
-        : checker(c), mode(m), targetOs(os), builder(ctx) {
+    Impl(agn::parser::TypeChecker& c, const std::string& name, const std::string& os)
+        : checker(c), targetOs(os), builder(ctx) {
         mod = std::make_unique<llvm::Module>(name, ctx);
         ptrTy = llvm::PointerType::get(ctx, 0);
         i64Ty = llvm::Type::getInt64Ty(ctx);
@@ -290,56 +286,15 @@ struct Codegen::Impl {
         return mod->getOrInsertFunction(name, ty);
     }
 
-    void callRtRetain(llvm::Value* ptr) {
-        if (mode != MemMode::Arc) return;
-        auto* fnTy = llvm::FunctionType::get(voidTy, {ptrTy}, false);
-        builder.CreateCall(getRtFn("agn_rt_retain", fnTy), {ptr});
-    }
-
-    void callRtRelease(llvm::Value* ptr) {
-        if (mode != MemMode::Arc) return;
-        auto* fnTy = llvm::FunctionType::get(voidTy, {ptrTy}, false);
-        builder.CreateCall(getRtFn("agn_rt_release", fnTy), {ptr});
-    }
-
-    void callOrcEnterRegion() {
-        if (mode != MemMode::Orc || !curOwnsRegion) return;
-        auto* fnTy = llvm::FunctionType::get(voidTy, {}, false);
-        builder.CreateCall(getRtFn("agn_rt_orc_enter", fnTy), {});
-    }
-
-    void callOrcExitRegion() {
-        if (mode != MemMode::Orc || !curOwnsRegion) return;
-        auto* fnTy = llvm::FunctionType::get(voidTy, {}, false);
-        builder.CreateCall(getRtFn("agn_rt_orc_exit", fnTy), {});
-    }
-
     llvm::Value* callRtAlloc(llvm::Value* size) {
         auto* fnTy = llvm::FunctionType::get(ptrTy, {i64Ty}, false);
         return builder.CreateCall(getRtFn("agn_rt_alloc", fnTy), {size});
     }
 
-    void releaseArcLocals() {
-        for (auto* addr : arcTrackedClosures) {
-            auto* val = builder.CreateLoad(ptrTy, addr);
-            callRtRelease(val);
-        }
-    }
-
     void emitDefaultReturn() {
-        releaseArcLocals();
-        callOrcExitRegion();
         if (curIsMain) builder.CreateRet(llvm::ConstantInt::get(i32Ty, 0));
         else if (curReturnType.kind == TypeKind::Void) builder.CreateRetVoid();
         else builder.CreateRet(llvm::Constant::getNullValue(llvmType(curReturnType)));
-    }
-
-    // retain only when aliasing an existing binding; calls/literals already own their one ref
-    bool needsRetainOnBind(ast::Expression& e) {
-        if (auto* id = std::get_if<ast::IdentifierExpr>(&e.node)) return locals.count(id->name) != 0;
-        if (std::get_if<ast::FieldAccessExpr>(&e.node)) return true;
-        if (std::get_if<ast::ArrayAccessExpr>(&e.node)) return true;
-        return false;
     }
 
     unsigned long typeSize(const Type& t) {
@@ -456,17 +411,6 @@ struct Codegen::Impl {
         return out;
     }
 
-    std::vector<Type> signatureParamTypes(const FunctionSignature& sig) {
-        std::vector<Type> types;
-        if (sig.receiver) {
-            Type receiver{TypeKind::Ptr};
-            receiver.pointee = std::make_shared<Type>(sig.receiver->second);
-            types.push_back(receiver);
-        }
-        for (auto& param : sig.params) types.push_back(param.second);
-        return types;
-    }
-
     void defineFunction(ast::Function& f, const std::string& modulePrefix) {
         std::string key = ast::functionKey(f, modulePrefix);
         llvm::Function* fn = functionTable.at(key);
@@ -477,26 +421,21 @@ struct Codegen::Impl {
         auto* savedEnv = curEnv;
         Type savedRet = curReturnType;
         bool savedIsMain = curIsMain;
-        bool savedOwnsRegion = curOwnsRegion;
         std::string savedModulePrefix = currentModulePrefix;
         auto savedLocals = std::move(locals);
-        auto savedArc = std::move(arcTrackedClosures);
         auto savedCaptured = std::move(capturedInCurrentFn);
         auto savedInsertBB = builder.GetInsertBlock();
         auto savedInsertPt = builder.GetInsertPoint();
 
         locals.clear();
-        arcTrackedClosures.clear();
         capturedInCurrentFn = collectCapturedNames(f.body);
         curFn = fn;
         curReturnType = sig.returnType;
         curIsMain = isMain;
-        curOwnsRegion = agn::parser::canUseOwnRegion(checker, signatureParamTypes(sig), sig.returnType, {});
         currentModulePrefix = modulePrefix;
 
         auto* entry = llvm::BasicBlock::Create(ctx, "entry", fn);
         builder.SetInsertPoint(entry);
-        callOrcEnterRegion();
 
         auto argIt = fn->arg_begin();
         if (isMain) {
@@ -540,10 +479,8 @@ struct Codegen::Impl {
         curEnv = savedEnv;
         curReturnType = savedRet;
         curIsMain = savedIsMain;
-        curOwnsRegion = savedOwnsRegion;
         currentModulePrefix = savedModulePrefix;
         locals = std::move(savedLocals);
-        arcTrackedClosures = std::move(savedArc);
         capturedInCurrentFn = std::move(savedCaptured);
         if (savedInsertBB) builder.SetInsertPoint(savedInsertBB, savedInsertPt);
     }
@@ -580,26 +517,19 @@ struct Codegen::Impl {
         auto* savedEnv = curEnv;
         Type savedRet = curReturnType;
         bool savedIsMain = curIsMain;
-        bool savedOwnsRegion = curOwnsRegion;
         auto savedLocals = std::move(locals);
-        auto savedArc = std::move(arcTrackedClosures);
         auto savedCaptured = std::move(capturedInCurrentFn);
         auto savedInsertBB = builder.GetInsertBlock();
         auto savedInsertPt = builder.GetInsertPoint();
 
         locals.clear();
-        arcTrackedClosures.clear();
         capturedInCurrentFn = collectCapturedNames(lit.body);
         curFn = fn;
         curReturnType = retType;
         curIsMain = false;
-        std::vector<Type> capTypes;
-        for (auto& c : caps) capTypes.push_back(c.type);
-        curOwnsRegion = agn::parser::canUseOwnRegion(checker, paramTypes, retType, capTypes);
 
         auto* entry = llvm::BasicBlock::Create(ctx, "entry", fn);
         builder.SetInsertPoint(entry);
-        callOrcEnterRegion();
 
         auto argIt = fn->arg_begin();
         llvm::Argument* envArg = &*argIt++;
@@ -626,9 +556,7 @@ struct Codegen::Impl {
         curEnv = savedEnv;
         curReturnType = savedRet;
         curIsMain = savedIsMain;
-        curOwnsRegion = savedOwnsRegion;
         locals = std::move(savedLocals);
-        arcTrackedClosures = std::move(savedArc);
         capturedInCurrentFn = std::move(savedCaptured);
         if (savedInsertBB) builder.SetInsertPoint(savedInsertBB, savedInsertPt);
 
@@ -1312,17 +1240,10 @@ struct Codegen::Impl {
                 auto* toStore = coerceValue(val, finalType);
                 builder.CreateStore(toStore, slot);
                 locals[n->name] = LocalVar{slot, finalType};
-                if (finalType.kind == TypeKind::Function) {
-                    if (!capturedInCurrentFn.count(n->name)) arcTrackedClosures.push_back(slot);
-                    if (needsRetainOnBind(*n->value)) callRtRetain(toStore);
-                }
             } else {
                 auto* slot = allocSlot(n->name, declared);
                 builder.CreateStore(llvm::Constant::getNullValue(llvmType(declared)), slot);
                 locals[n->name] = LocalVar{slot, declared};
-                if (declared.kind == TypeKind::Function && !capturedInCurrentFn.count(n->name)) {
-                    arcTrackedClosures.push_back(slot);
-                }
             }
             return;
         }
@@ -1339,14 +1260,7 @@ struct Codegen::Impl {
             auto& lv = locals.at(n->name);
             auto val = genExpr(n->value);
             auto* toStore = coerceValue(val, lv.type);
-            if (lv.type.kind == TypeKind::Function) {
-                auto* oldVal = builder.CreateLoad(ptrTy, lv.addr);
-                callRtRelease(oldVal);
-            }
             builder.CreateStore(toStore, lv.addr);
-            if (lv.type.kind == TypeKind::Function && needsRetainOnBind(n->value)) {
-                callRtRetain(toStore);
-            }
             return;
         }
         if (auto* n = std::get_if<ast::ArrayAssignmentStmt>(&stmt.node)) {
@@ -1435,14 +1349,9 @@ struct Codegen::Impl {
             if (n->value) {
                 auto val = genExpr(*n->value);
                 auto* toRet = coerceValue(val, curReturnType);
-                if (curReturnType.kind == TypeKind::Function) callRtRetain(toRet);
-                releaseArcLocals();
-                callOrcExitRegion();
                 if (curIsMain) builder.CreateRet(builder.CreateTrunc(toRet, i32Ty));
                 else builder.CreateRet(toRet);
             } else {
-                releaseArcLocals();
-                callOrcExitRegion();
                 if (curIsMain) builder.CreateRet(llvm::ConstantInt::get(i32Ty, 0));
                 else builder.CreateRetVoid();
             }
@@ -1459,9 +1368,9 @@ struct Codegen::Impl {
     }
 };
 
-Codegen::Codegen(agn::parser::TypeChecker& checker, MemMode mode, const std::string& moduleName,
+Codegen::Codegen(agn::parser::TypeChecker& checker, const std::string& moduleName,
                  const std::string& targetOs)
-    : impl_(std::make_unique<Impl>(checker, mode, moduleName, targetOs)) {}
+    : impl_(std::make_unique<Impl>(checker, moduleName, targetOs)) {}
 
 Codegen::~Codegen() = default;
 

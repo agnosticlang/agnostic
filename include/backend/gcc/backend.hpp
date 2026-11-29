@@ -10,11 +10,9 @@
 
 namespace agn::backend::gcc {
 
-enum class MemMode { Arc, Manual, Orc };
-
 class GccBackend {
 public:
-    GccBackend(agn::parser::TypeChecker& checker, MemMode mode, const std::string& moduleName);
+    GccBackend(agn::parser::TypeChecker& checker, const std::string& moduleName);
     ~GccBackend();
 
     void generate(agn::ast::Program& program);

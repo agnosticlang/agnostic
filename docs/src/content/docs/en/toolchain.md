@@ -1,6 +1,6 @@
 ---
 title: Toolchain
-description: CLI flags, backends, memory modes, and packaging.
+description: CLI flags, backends, memory, and packaging.
 ---
 
 ## CLI flags
@@ -8,7 +8,6 @@ description: CLI flags, backends, memory modes, and packaging.
 ```
 agnostic <source.agn> [options]
   --backend=llvm|gcc       select codegen backend (default: llvm)
-  --mem=arc|manual|orc     select memory management mode (default: arc)
   --target-os=linux|freebsd|windows|hurd  (default: linux)
   --output=<path>          output executable path
   --version                print version and exit
@@ -25,15 +24,11 @@ Generates native machine code through the LLVM C++ API (`IRBuilder`, `Module`, `
 
 ### gcc
 
-Generates native machine code through libgccjit, GCC's embeddable code generation library, and links it the same way the `llvm` backend does. It has the same feature set as `llvm` (closures, structs, pointers, `comptime`, all three `--mem=` modes) and shares the same runtime static libraries and libc-free linking. Building the compiler with this backend needs `libgccjit.h` and `libgccjit.so` on the system (Arch Linux: package `libgccjit`; Fedora: `libgccjit-devel`; Debian/Ubuntu: `libgccjit-dev`).
+Generates native machine code through libgccjit, GCC's embeddable code generation library, and links it the same way the `llvm` backend does. It has the same feature set as `llvm` (closures, structs, pointers, `comptime`) and shares the same runtime static libraries and libc-free linking. Building the compiler with this backend needs `libgccjit.h` and `libgccjit.so` on the system (Arch Linux: package `libgccjit`; Fedora: `libgccjit-devel`; Debian/Ubuntu: `libgccjit-dev`).
 
-## Memory modes
+## Memory
 
-- **arc** (default): reference counting. `agn_rt_retain`/`agn_rt_release` run around bindings that alias an existing value; a fresh construction (a literal, a call result, a struct literal) is not retained again because it already owns its one reference.
-- **manual**: `agn_rt_alloc` only. Nothing is freed automatically.
-- **orc**: region-based. A function call opens a region on entry and frees everything allocated in it, in bulk, on every return path, including `main`. A function opens its own region only when nothing it allocates can outlive the call, which the compiler decides from the types: the return type holds no `string`, pointer, or function, directly or in a struct or array; no parameter is a function or a pointer to such a type (a method's receiver counts as a pointer to its struct); and, for a closure, no captured variable holds one. Any other function allocates in the region of the nearest caller that has its own, so returned strings and closures and values stored through pointers or into captured variables stay valid. Such values live until that caller returns: a loop in `main` that calls a function returning a new string keeps every one of those strings until `main` exits.
-
-In every mode, an allocation the system cannot satisfy prints `fatal error: out of memory` to stderr and exits with code 2.
+The compiler frees memory itself, following the [ownership](/en/ownership/) rules. There is no garbage collector, reference counting, or option to choose a memory mode. The runtime has its own allocator and does not use libc. An allocation the system cannot satisfy prints `fatal error: out of memory` to stderr and exits with code 2.
 
 ## target-os
 

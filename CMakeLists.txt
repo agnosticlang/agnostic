@@ -28,9 +28,7 @@ add_subdirectory(src/platform/linux)
 add_subdirectory(src/platform/freebsd)
 add_subdirectory(src/platform/windows)
 add_subdirectory(src/platform/hurd)
-add_subdirectory(src/memory/manual)
-add_subdirectory(src/memory/arc)
-add_subdirectory(src/memory/orc)
+add_subdirectory(src/memory)
 add_subdirectory(src/backend/llvm)
 add_subdirectory(src/backend/gcc)
 add_subdirectory(src/cli)
@@ -47,11 +45,9 @@ target_link_libraries(agnostic_lib INTERFACE
 set_target_properties(agnostic_lib PROPERTIES EXPORT_NAME agnostic)
 
 install(TARGETS agnostic RUNTIME DESTINATION bin)
-install(TARGETS agn_llvm_runtime agn_memory_arc agn_memory_manual agn_memory_orc agn_platform_linux
-                agn_llvm_runtime_freebsd agn_memory_arc_freebsd agn_memory_manual_freebsd
-                agn_memory_orc_freebsd agn_platform_freebsd
-                agn_llvm_runtime_hurd agn_memory_arc_hurd agn_memory_manual_hurd agn_memory_orc_hurd
-                agn_platform_hurd
+install(TARGETS agn_llvm_runtime agn_memory agn_platform_linux
+                agn_llvm_runtime_freebsd agn_memory_freebsd agn_platform_freebsd
+                agn_llvm_runtime_hurd agn_memory_hurd agn_platform_hurd
         ARCHIVE DESTINATION lib/agnostic)
 install(DIRECTORY stdlib/ DESTINATION share/agnostic/stdlib)
 

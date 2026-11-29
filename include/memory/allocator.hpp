@@ -4,10 +4,9 @@
 
 #include <stdint.h>
 
-namespace agn::memory::arc {
+namespace agn::memory {
 
 void* alloc(uint64_t size);
-void retain(void* ptr);
-void release(void* ptr);
+void free(void* ptr);
 
-} // namespace agn::memory::arc
+} // namespace agn::memory

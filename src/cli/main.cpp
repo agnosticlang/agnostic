@@ -159,7 +159,6 @@ bool runTool(const std::vector<std::string>& args) {
 void printUsage(const char* argv0) {
     std::cerr << "Usage: " << argv0 << " <source.agn> [options]\n"
               << "  --backend=llvm|gcc       select codegen backend (default: llvm)\n"
-              << "  --mem=arc|manual|orc     select memory management mode (default: arc)\n"
               << "  --target-os=linux|freebsd|windows|hurd  (default: linux)\n"
               << "  --output=<path>          output executable path\n"
               << "  -c, --compile-only       emit an object file (<output>.o) instead of linking an executable\n"
@@ -179,7 +178,6 @@ int main(int argc, char** argv) {
 
     std::string sourceFile;
     std::string backend = "llvm";
-    std::string memMode = "arc";
     std::string targetOs = "linux";
     std::string output;
     bool compileOnly = false;
@@ -195,7 +193,6 @@ int main(int argc, char** argv) {
             return 0;
         }
         else if (arg.rfind("--backend=", 0) == 0) backend = arg.substr(10);
-        else if (arg.rfind("--mem=", 0) == 0) memMode = arg.substr(6);
         else if (arg.rfind("--target-os=", 0) == 0) targetOs = arg.substr(12);
         else if (arg.rfind("--output=", 0) == 0) output = arg.substr(9);
         else if (arg == "--llvm") backend = "llvm";
@@ -238,14 +235,14 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    agn::parser::Monomorphizer monomorphizer(program, targetOs, "x86_64", memMode);
+    agn::parser::Monomorphizer monomorphizer(program, targetOs, "x86_64");
     auto monoErrors = monomorphizer.run();
     if (!monoErrors.empty()) {
         reportErrors("generic instantiation failed", monoErrors, sourceFile, source);
         return 1;
     }
 
-    agn::parser::TypeChecker checker(monomorphizer, targetOs, "x86_64", memMode);
+    agn::parser::TypeChecker checker(monomorphizer, targetOs, "x86_64");
     if (!checker.checkProgram(program)) {
         reportErrors("type checking failed", checker.errors(), sourceFile, source);
         return 1;
@@ -272,30 +269,17 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    if (memMode != "arc" && memMode != "manual" && memMode != "orc") {
-        std::cerr << "error: unknown --mem= value '" << memMode << "'\n";
-        return 1;
-    }
-
     std::string objPath = finalOutput + (targetOs == "windows" ? ".obj" : ".o");
     std::string codegenError;
     if (backend == "gcc") {
-        agn::backend::gcc::MemMode mode = agn::backend::gcc::MemMode::Arc;
-        if (memMode == "manual") mode = agn::backend::gcc::MemMode::Manual;
-        else if (memMode == "orc") mode = agn::backend::gcc::MemMode::Orc;
-
-        agn::backend::gcc::GccBackend codegen(checker, mode, fs::path(sourceFile).filename().string());
+        agn::backend::gcc::GccBackend codegen(checker, fs::path(sourceFile).filename().string());
         codegen.generate(program);
         if (!codegen.emitObjectFile(objPath, codegenError)) {
             std::cerr << "error: " << codegenError << "\n";
             return 1;
         }
     } else {
-        agn::backend::llvm_backend::MemMode mode = agn::backend::llvm_backend::MemMode::Arc;
-        if (memMode == "manual") mode = agn::backend::llvm_backend::MemMode::Manual;
-        else if (memMode == "orc") mode = agn::backend::llvm_backend::MemMode::Orc;
-
-        agn::backend::llvm_backend::Codegen codegen(checker, mode, fs::path(sourceFile).filename().string(), targetOs);
+        agn::backend::llvm_backend::Codegen codegen(checker, fs::path(sourceFile).filename().string(), targetOs);
         codegen.generate(program);
         if (!codegen.emitObjectFile(objPath, codegenError)) {
             std::cerr << "error: " << codegenError << "\n";
@@ -311,10 +295,8 @@ int main(int argc, char** argv) {
     std::string osSuffix = targetOs == "linux" ? "" : "_" + targetOs;
     fs::path runtimeLib = findRuntimeLib(exeDir, "src/backend/llvm/runtime/libagn_llvm_runtime" + osSuffix + ".a",
                                           "libagn_llvm_runtime" + osSuffix + ".a");
-    fs::path memoryLib = findRuntimeLib(exeDir, "src/memory/" + memMode + "/libagn_memory_" + memMode + osSuffix + ".a",
-                                         "libagn_memory_" + memMode + osSuffix + ".a");
-    fs::path manualLib = findRuntimeLib(exeDir, "src/memory/manual/libagn_memory_manual" + osSuffix + ".a",
-                                         "libagn_memory_manual" + osSuffix + ".a");
+    fs::path memoryLib = findRuntimeLib(exeDir, "src/memory/libagn_memory" + osSuffix + ".a",
+                                         "libagn_memory" + osSuffix + ".a");
     fs::path platformLib = findRuntimeLib(exeDir, "src/platform/" + targetOs + "/libagn_platform_" + targetOs + ".a",
                                            "libagn_platform_" + targetOs + ".a");
 
@@ -326,7 +308,6 @@ int main(int argc, char** argv) {
     }
 
     std::vector<std::string> libs = {runtimeLib.string(), memoryLib.string()};
-    if (memMode != "manual") libs.push_back(manualLib.string());
     libs.push_back(platformLib.string());
 
     std::string exePath = finalOutput;

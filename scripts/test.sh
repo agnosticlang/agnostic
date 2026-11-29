@@ -39,54 +39,53 @@ expect_run() {
 
 expect_llvm_run() { expect_run llvm "$1" "$2" "$3"; }
 
-expect_mem_run() {
-    mem=$1
-    name=$2
-    path=$3
-    expected_stdout=$4
-    backend=${5:-llvm}
-    out="$WORK_DIR/${name}_mem_${mem}_${backend}"
+expect_limited_run() {
+    name=$1
+    path=$2
+    expected_stdout=$3
+    backend=${4:-llvm}
+    out="$WORK_DIR/${name}_limited_${backend}"
 
-    if ! "$AGNOSTIC" "$path" --backend="$backend" --mem="$mem" --output="$out" >/dev/null 2>&1; then
-        echo "FAIL: $name (mem=$mem, $backend) did not compile"
+    if ! "$AGNOSTIC" "$path" --backend="$backend" --output="$out" >/dev/null 2>&1; then
+        echo "FAIL: $name (limited, $backend) did not compile"
         fail=1
         return
     fi
 
     actual_stdout="$(ulimit -v 262144; "$out")"
     if [ "$actual_stdout" != "$expected_stdout" ]; then
-        echo "FAIL: $name (mem=$mem, $backend) stdout mismatch"
+        echo "FAIL: $name (limited, $backend) stdout mismatch"
         echo "  expected: $expected_stdout"
         echo "  actual:   $actual_stdout"
         fail=1
         return
     fi
-    echo "PASS: $name (mem=$mem, $backend)"
+    echo "PASS: $name (limited, $backend)"
 }
+
 expect_gcc_run() { expect_run gcc "$1" "$2" "$3"; }
 
-expect_mem_fatal() {
-    mem=$1
-    name=$2
-    path=$3
-    expected_stderr=$4
-    expected_code=$5
-    out="$WORK_DIR/${name}_fatal_${mem}"
+expect_fatal() {
+    name=$1
+    path=$2
+    expected_stderr=$3
+    expected_code=$4
+    out="$WORK_DIR/${name}_fatal"
 
-    if ! "$AGNOSTIC" "$path" --mem="$mem" --output="$out" >/dev/null 2>&1; then
-        echo "FAIL: $name (mem=$mem) did not compile"
+    if ! "$AGNOSTIC" "$path" --output="$out" >/dev/null 2>&1; then
+        echo "FAIL: $name (fatal) did not compile"
         fail=1
         return
     fi
 
     if actual_stderr="$(ulimit -v 262144; "$out" 2>&1 >/dev/null)"; then code=0; else code=$?; fi
     if [ "$code" != "$expected_code" ] || [ "$actual_stderr" != "$expected_stderr" ]; then
-        echo "FAIL: $name (mem=$mem) expected exit $expected_code with: $expected_stderr"
+        echo "FAIL: $name expected exit $expected_code with: $expected_stderr"
         echo "  actual: exit $code with: $actual_stderr"
         fail=1
         return
     fi
-    echo "PASS: $name (mem=$mem, fatal)"
+    echo "PASS: $name (fatal)"
 }
 
 expect_hurd_compile() {
@@ -242,12 +241,8 @@ expect_llvm_run comptime_infer "scripts/testdata/comptime_infer_test.agn" "$(pri
 expect_gcc_run comptime_infer "scripts/testdata/comptime_infer_test.agn" "$(printf '7\n8\n200\n5\n10\n11\n0\n12\ntext\n1\n15\n25\n13\n14\n125')"
 expect_llvm_run slices "scripts/testdata/slices_test.agn" "$(printf '60\n14\n3\n36\n100\n25\n0\n0\n110\n100\n12\n1\n200\n55\n58\nvalue 55 0055')"
 expect_gcc_run slices "scripts/testdata/slices_test.agn" "$(printf '60\n14\n3\n36\n100\n25\n0\n0\n110\n100\n12\n1\n200\n55\n58\nvalue 55 0055')"
-for mem in manual orc; do
-    expect_mem_run "$mem" slices "scripts/testdata/slices_test.agn" "$(printf '60\n14\n3\n36\n100\n25\n0\n0\n110\n100\n12\n1\n200\n55\n58\nvalue 55 0055')"
-    expect_mem_run "$mem" slices "scripts/testdata/slices_test.agn" "$(printf '60\n14\n3\n36\n100\n25\n0\n0\n110\n100\n12\n1\n200\n55\n58\nvalue 55 0055')" gcc
-done
-expect_mem_fatal arc slice_index_oob "scripts/testdata/slice_index_oob_test.agn" "fatal error: slice index out of range" 2
-expect_mem_fatal arc slice_bounds_oob "scripts/testdata/slice_bounds_oob_test.agn" "fatal error: slice bounds out of range" 2
+expect_fatal slice_index_oob "scripts/testdata/slice_index_oob_test.agn" "fatal error: slice index out of range" 2
+expect_fatal slice_bounds_oob "scripts/testdata/slice_bounds_oob_test.agn" "fatal error: slice bounds out of range" 2
 expect_freebsd_compile slices "scripts/testdata/slices_test.agn"
 expect_hurd_compile slices "scripts/testdata/slices_test.agn"
 expect_llvm_run block_scope "scripts/testdata/block_scope_test.agn" "$(printf '2\n1\ninner\ninner\n1')"
@@ -303,29 +298,15 @@ expect_hurd_compile strings_runtime "scripts/testdata/strings_runtime_test.agn"
 expect_hurd_compile string_stdlib "scripts/testdata/string_test.agn"
 expect_hurd_compile os_string "scripts/testdata/os_string_test.agn"
 
-expect_mem_run arc alloc_stress "scripts/testdata/alloc_stress_test.agn" "400000"
-expect_mem_run manual alloc_stress "scripts/testdata/alloc_stress_test.agn" "400000"
-expect_mem_run manual long_strings "scripts/testdata/long_strings_test.agn" \
+expect_limited_run alloc_stress "scripts/testdata/alloc_stress_test.agn" "400000"
+expect_limited_run alloc_stress "scripts/testdata/alloc_stress_test.agn" "400000" gcc
+expect_limited_run long_strings "scripts/testdata/long_strings_test.agn" \
     "$(printf '3000\n3050\ntrue\n000255|ff|  255|\n-9223372036854775808')"
-expect_mem_run orc long_strings "scripts/testdata/long_strings_test.agn" \
-    "$(printf '3000\n3050\ntrue\n000255|ff|  255|\n-9223372036854775808')"
-expect_mem_run orc alloc_stress "scripts/testdata/alloc_stress_test.agn" "400000"
-expect_mem_fatal arc out_of_memory "scripts/testdata/out_of_memory_test.agn" "fatal error: out of memory" 2
-expect_mem_fatal manual out_of_memory "scripts/testdata/out_of_memory_test.agn" "fatal error: out of memory" 2
-expect_mem_fatal orc out_of_memory "scripts/testdata/out_of_memory_test.agn" "fatal error: out of memory" 2
-expect_mem_run manual closures "examples/closures.agn" "$(printf '1\n2\n3\n42')"
-expect_mem_run orc closures "examples/closures.agn" "$(printf '1\n2\n3\n42')"
-expect_mem_run orc closures "examples/closures.agn" "$(printf '1\n2\n3\n42')" gcc
-expect_mem_run orc orc_escape "scripts/testdata/orc_escape_test.agn" \
-    "$(printf 'hello, orc / hello, orc\nitem-42\nfilled-3\n8\nabc\n42\nseen-21\n25000000')"
-expect_mem_run orc orc_escape "scripts/testdata/orc_escape_test.agn" \
-    "$(printf 'hello, orc / hello, orc\nitem-42\nfilled-3\n8\nabc\n42\nseen-21\n25000000')" gcc
-expect_mem_run manual structs "examples/structs.agn" "$(printf '25\n4\n5\n10')"
-expect_mem_run orc structs "examples/structs.agn" "$(printf '25\n4\n5\n10')"
-expect_mem_run manual strings_runtime "scripts/testdata/strings_runtime_test.agn" \
-    "$(printf 'foobar\nhello Agnostic, value=00042')"
-expect_mem_run orc strings_runtime "scripts/testdata/strings_runtime_test.agn" \
-    "$(printf 'foobar\nhello Agnostic, value=00042')"
+expect_fatal out_of_memory "scripts/testdata/out_of_memory_test.agn" "fatal error: out of memory" 2
+expect_limited_run string_ownership "scripts/testdata/string_ownership_test.agn" \
+    "$(printf 'hello, own / hello, own\nitem-42\nfilled-3\n8\nabc\n42\nseen-21\n25000000')"
+expect_limited_run string_ownership "scripts/testdata/string_ownership_test.agn" \
+    "$(printf 'hello, own / hello, own\nitem-42\nfilled-3\n8\nabc\n42\nseen-21\n25000000')" gcc
 
 expect_windows_run closures "examples/closures.agn" "$(printf '1\n2\n3\n42')"
 expect_windows_run structs "examples/structs.agn" "$(printf '25\n4\n5\n10')"

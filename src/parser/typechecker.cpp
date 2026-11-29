@@ -196,9 +196,8 @@ std::string Type::toString() const {
     }
 }
 
-TypeChecker::TypeChecker(Monomorphizer& monomorphizer, std::string targetOs, std::string targetArch,
-                         std::string memMode)
-    : monomorphizer_(monomorphizer), targetOs_(std::move(targetOs)), targetArch_(std::move(targetArch)), memMode_(std::move(memMode)) {}
+TypeChecker::TypeChecker(Monomorphizer& monomorphizer, std::string targetOs, std::string targetArch)
+    : monomorphizer_(monomorphizer), targetOs_(std::move(targetOs)), targetArch_(std::move(targetArch)) {}
 
 Type TypeChecker::namedType(const std::string& name) {
     if (name == "i64" || name == "int") return Type{TypeKind::I64};
@@ -688,7 +687,7 @@ void TypeChecker::checkBlock(std::vector<ast::Statement>& body) {
 }
 
 void TypeChecker::checkComptimeBody(std::vector<ast::Statement>& body) {
-    if (!comptimeEval_) comptimeEval_ = std::make_unique<ComptimeEvaluator>(*program_, targetOs_, targetArch_, memMode_);
+    if (!comptimeEval_) comptimeEval_ = std::make_unique<ComptimeEvaluator>(*program_, targetOs_, targetArch_);
 
     std::vector<ast::Statement> result;
     for (auto& stmt : body) {

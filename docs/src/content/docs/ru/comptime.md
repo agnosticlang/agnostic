@@ -92,7 +92,6 @@ func main() {
 
 - `TARGET_OS`: значение `--target-os=` (`linux`, `freebsd`, `windows` или `hurd`).
 - `TARGET_ARCH`: целевая архитектура (`x86_64`).
-- `MEM_MODE`: значение `--mem=` (`arc`, `manual` или `orc`).
 
 ## Обобщённые функции
 

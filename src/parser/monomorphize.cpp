@@ -54,7 +54,6 @@ struct MonoState {
     ast::Program* program = nullptr;
     std::string targetOs;
     std::string targetArch;
-    std::string memMode;
 
     std::vector<ConstScope> scopes;
     ConstScope globals;
@@ -369,7 +368,7 @@ std::optional<Constant> evaluateConstant(ast::ConstDecl& decl, MonoState& st) {
     st.pos.line = decl.line;
     st.pos.column = decl.column;
     rewriteExpr(*decl.value, st, GenSubst{});
-    ComptimeEvaluator evaluator(*st.program, st.targetOs, st.targetArch, st.memMode);
+    ComptimeEvaluator evaluator(*st.program, st.targetOs, st.targetArch);
     auto value = evaluator.eval(*decl.value);
     if (!value || value->kind == ComptimeValue::Kind::Void) {
         addError(st, "constant '" + decl.name + "' must have a compile-time value: " + evaluator.lastError());
@@ -660,7 +659,7 @@ std::optional<std::string> instantiateCallArgs(const ast::Function& tmpl, std::v
             }
             args.push_back(GenericArg{true, canonicalTypeName(ident->name), ComptimeValue{}});
         } else {
-            ComptimeEvaluator evaluator(*st.program, st.targetOs, st.targetArch, st.memMode);
+            ComptimeEvaluator evaluator(*st.program, st.targetOs, st.targetArch);
             auto value = evaluator.eval(callArgs[idx]);
             if (!value) {
                 addError(st, what + " must be a compile-time constant: " + evaluator.lastError());
@@ -766,12 +765,11 @@ struct Monomorphizer::Impl {
     MonoState state;
 };
 
-Monomorphizer::Monomorphizer(ast::Program& program, std::string targetOs, std::string targetArch, std::string memMode)
+Monomorphizer::Monomorphizer(ast::Program& program, std::string targetOs, std::string targetArch)
     : impl_(std::make_unique<Impl>()) {
     impl_->state.program = &program;
     impl_->state.targetOs = std::move(targetOs);
     impl_->state.targetArch = std::move(targetArch);
-    impl_->state.memMode = std::move(memMode);
 }
 
 Monomorphizer::~Monomorphizer() = default;

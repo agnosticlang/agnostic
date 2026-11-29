@@ -30,7 +30,7 @@ struct ComptimeValue {
 
 class ComptimeEvaluator {
 public:
-    ComptimeEvaluator(ast::Program& program, std::string targetOs, std::string targetArch, std::string memMode);
+    ComptimeEvaluator(ast::Program& program, std::string targetOs, std::string targetArch);
 
     enum class Flow { Normal, Return, Break, Continue };
     struct ExecOutcome {
@@ -61,7 +61,6 @@ private:
     ast::Program& program_;
     std::string targetOs_;
     std::string targetArch_;
-    std::string memMode_;
     std::vector<std::unordered_map<std::string, ComptimeValue>> scopes_;
     std::string lastError_;
     size_t steps_ = 0;

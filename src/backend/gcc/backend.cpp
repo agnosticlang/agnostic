@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
 #include "backend/gcc/backend.hpp"
-#include "parser/escape.hpp"
 
 #include <libgccjit.h>
 
@@ -42,7 +41,6 @@ struct LocalVar {
 
 struct GccBackend::Impl {
     agn::parser::TypeChecker& checker;
-    MemMode mode;
     gcc_jit_context* ctxt;
     gcc_jit_location* loc = nullptr;
 
@@ -70,14 +68,12 @@ struct GccBackend::Impl {
     gcc_jit_rvalue* curEnv = nullptr;
     Type curReturnType{TypeKind::Void};
     bool curIsMain = false;
-    bool curOwnsRegion = true;
     std::string currentModulePrefix;
     std::vector<std::pair<gcc_jit_block*, gcc_jit_block*>> loopStack; // {continueTarget, breakTarget}
     std::unordered_map<std::string, LocalVar> locals;
-    std::vector<LocalVar> arcTrackedClosures;
     std::unordered_set<std::string> capturedInCurrentFn;
 
-    Impl(agn::parser::TypeChecker& c, MemMode m, const std::string& name) : checker(c), mode(m) {
+    Impl(agn::parser::TypeChecker& c, const std::string& name) : checker(c) {
         ctxt = gcc_jit_context_acquire();
         gcc_jit_context_set_str_option(ctxt, GCC_JIT_STR_OPTION_PROGNAME, name.c_str());
         gcc_jit_context_set_int_option(ctxt, GCC_JIT_INT_OPTION_OPTIMIZATION_LEVEL, 1);
@@ -187,42 +183,13 @@ struct GccBackend::Impl {
         return materialize(call, retTy);
     }
 
-    void callRtRetain(gcc_jit_rvalue* ptr) {
-        if (mode != MemMode::Arc) return;
-        callRt("agn_rt_retain", voidTy, {ptrTy}, {ptr});
-    }
-
-    void callRtRelease(gcc_jit_rvalue* ptr) {
-        if (mode != MemMode::Arc) return;
-        callRt("agn_rt_release", voidTy, {ptrTy}, {ptr});
-    }
-
-    void callOrcEnterRegion() {
-        if (mode != MemMode::Orc || !curOwnsRegion) return;
-        callRt("agn_rt_orc_enter", voidTy, {}, {});
-    }
-
-    void callOrcExitRegion() {
-        if (mode != MemMode::Orc || !curOwnsRegion) return;
-        callRt("agn_rt_orc_exit", voidTy, {}, {});
-    }
-
     gcc_jit_rvalue* callRtAlloc(gcc_jit_rvalue* size) {
         return callRt("agn_rt_alloc", ptrTy, {i64Ty}, {size});
     }
 
     gcc_jit_rvalue* constI64(long v) { return gcc_jit_context_new_rvalue_from_long(ctxt, i64Ty, v); }
 
-    void releaseArcLocals() {
-        for (auto& lv : arcTrackedClosures) {
-            auto* val = gcc_jit_lvalue_as_rvalue(accessLocal(lv));
-            callRtRelease(val);
-        }
-    }
-
     void emitDefaultReturn() {
-        releaseArcLocals();
-        callOrcExitRegion();
         if (curIsMain) {
             endWithReturn(gcc_jit_context_new_rvalue_from_int(ctxt, i32Ty, 0));
         } else if (curReturnType.kind == TypeKind::Void) {
@@ -238,13 +205,6 @@ struct GccBackend::Impl {
         } else {
             endWithReturn(gcc_jit_context_new_rvalue_from_int(ctxt, gccType(curReturnType), 0));
         }
-    }
-
-    bool needsRetainOnBind(ast::Expression& e) {
-        if (auto* id = std::get_if<ast::IdentifierExpr>(&e.node)) return locals.count(id->name) != 0;
-        if (std::get_if<ast::FieldAccessExpr>(&e.node)) return true;
-        if (std::get_if<ast::ArrayAccessExpr>(&e.node)) return true;
-        return false;
     }
 
     unsigned long typeSize(const Type& t) {
@@ -456,17 +416,6 @@ struct GccBackend::Impl {
         }
     }
 
-    std::vector<Type> signatureParamTypes(const FunctionSignature& sig) {
-        std::vector<Type> types;
-        if (sig.receiver) {
-            Type receiver{TypeKind::Ptr};
-            receiver.pointee = std::make_shared<Type>(sig.receiver->second);
-            types.push_back(receiver);
-        }
-        for (auto& param : sig.params) types.push_back(param.second);
-        return types;
-    }
-
     void defineFunction(ast::Function& f, const std::string& modulePrefix) {
         std::string key = ast::functionKey(f, modulePrefix);
         gcc_jit_function* fn = functionTable.at(key);
@@ -479,23 +428,18 @@ struct GccBackend::Impl {
         auto* savedEnv = curEnv;
         Type savedRet = curReturnType;
         bool savedIsMain = curIsMain;
-        bool savedOwnsRegion = curOwnsRegion;
         std::string savedModulePrefix = currentModulePrefix;
         auto savedLocals = std::move(locals);
-        auto savedArc = std::move(arcTrackedClosures);
         auto savedCaptured = std::move(capturedInCurrentFn);
 
         locals.clear();
-        arcTrackedClosures.clear();
         capturedInCurrentFn = collectCapturedNames(f.body);
         curFn = fn;
         curReturnType = sig.returnType;
         curIsMain = isMain;
-        curOwnsRegion = agn::parser::canUseOwnRegion(checker, signatureParamTypes(sig), sig.returnType, {});
         currentModulePrefix = modulePrefix;
 
         switchBlock(gcc_jit_function_new_block(fn, "entry"));
-        callOrcEnterRegion();
 
         int argIndex = 0;
         if (isMain) {
@@ -542,10 +486,8 @@ struct GccBackend::Impl {
         curEnv = savedEnv;
         curReturnType = savedRet;
         curIsMain = savedIsMain;
-        curOwnsRegion = savedOwnsRegion;
         currentModulePrefix = savedModulePrefix;
         locals = std::move(savedLocals);
-        arcTrackedClosures = std::move(savedArc);
         capturedInCurrentFn = std::move(savedCaptured);
     }
 
@@ -588,23 +530,16 @@ struct GccBackend::Impl {
         auto* savedEnv = curEnv;
         Type savedRet = curReturnType;
         bool savedIsMain = curIsMain;
-        bool savedOwnsRegion = curOwnsRegion;
         auto savedLocals = std::move(locals);
-        auto savedArc = std::move(arcTrackedClosures);
         auto savedCaptured = std::move(capturedInCurrentFn);
 
         locals.clear();
-        arcTrackedClosures.clear();
         capturedInCurrentFn = collectCapturedNames(lit.body);
         curFn = fn;
         curReturnType = retType;
         curIsMain = false;
-        std::vector<Type> capTypes;
-        for (auto& c : caps) capTypes.push_back(c.type);
-        curOwnsRegion = agn::parser::canUseOwnRegion(checker, paramTypes, retType, capTypes);
 
         switchBlock(gcc_jit_function_new_block(fn, "entry"));
-        callOrcEnterRegion();
 
         auto* envParam = gcc_jit_function_get_param(fn, 0);
         curEnv = gcc_jit_param_as_rvalue(envParam);
@@ -632,9 +567,7 @@ struct GccBackend::Impl {
         curEnv = savedEnv;
         curReturnType = savedRet;
         curIsMain = savedIsMain;
-        curOwnsRegion = savedOwnsRegion;
         locals = std::move(savedLocals);
-        arcTrackedClosures = std::move(savedArc);
         capturedInCurrentFn = std::move(savedCaptured);
 
         unsigned long totalSlots = 1 + caps.size();
@@ -1392,10 +1325,6 @@ struct GccBackend::Impl {
                 auto* toStore = coerceValue(val, finalType);
                 gcc_jit_block_add_assignment(curBlock, loc, accessLocal(slot), toStore);
                 locals[n->name] = slot;
-                if (finalType.kind == TypeKind::Function) {
-                    if (!capturedInCurrentFn.count(n->name)) arcTrackedClosures.push_back(slot);
-                    if (needsRetainOnBind(*n->value)) callRtRetain(toStore);
-                }
             } else {
                 LocalVar slot = allocSlot(n->name, declared);
                 if (declared.kind == TypeKind::F64) {
@@ -1406,9 +1335,6 @@ struct GccBackend::Impl {
                                                   gcc_jit_context_new_rvalue_from_int(ctxt, gccType(declared), 0));
                 }
                 locals[n->name] = slot;
-                if (declared.kind == TypeKind::Function && !capturedInCurrentFn.count(n->name)) {
-                    arcTrackedClosures.push_back(slot);
-                }
             }
             return;
         }
@@ -1425,14 +1351,7 @@ struct GccBackend::Impl {
             auto& lv = locals.at(n->name);
             auto val = genExpr(n->value);
             auto* toStore = coerceValue(val, lv.type);
-            if (lv.type.kind == TypeKind::Function) {
-                auto* oldVal = gcc_jit_lvalue_as_rvalue(accessLocal(lv));
-                callRtRelease(oldVal);
-            }
             gcc_jit_block_add_assignment(curBlock, loc, accessLocal(lv), toStore);
-            if (lv.type.kind == TypeKind::Function && needsRetainOnBind(n->value)) {
-                callRtRetain(toStore);
-            }
             return;
         }
         if (auto* n = std::get_if<ast::ArrayAssignmentStmt>(&stmt.node)) {
@@ -1528,17 +1447,12 @@ struct GccBackend::Impl {
             if (n->value) {
                 auto val = genExpr(*n->value);
                 auto* toRet = coerceValue(val, curReturnType);
-                if (curReturnType.kind == TypeKind::Function) callRtRetain(toRet);
-                releaseArcLocals();
-                callOrcExitRegion();
                 if (curIsMain) {
                     endWithReturn(materialize(gcc_jit_context_new_cast(ctxt, loc, toRet, i32Ty), i32Ty));
                 } else {
                     endWithReturn(toRet);
                 }
             } else {
-                releaseArcLocals();
-                callOrcExitRegion();
                 if (curIsMain) endWithReturn(gcc_jit_context_new_rvalue_from_int(ctxt, i32Ty, 0));
                 else endWithVoidReturn();
             }
@@ -1555,8 +1469,8 @@ struct GccBackend::Impl {
     }
 };
 
-GccBackend::GccBackend(agn::parser::TypeChecker& checker, MemMode mode, const std::string& moduleName)
-    : impl_(std::make_unique<Impl>(checker, mode, moduleName)) {}
+GccBackend::GccBackend(agn::parser::TypeChecker& checker, const std::string& moduleName)
+    : impl_(std::make_unique<Impl>(checker, moduleName)) {}
 
 GccBackend::~GccBackend() = default;
 

@@ -19,7 +19,7 @@ struct GenericOrigin {
 
 class Monomorphizer {
 public:
-    Monomorphizer(ast::Program& program, std::string targetOs, std::string targetArch, std::string memMode);
+    Monomorphizer(ast::Program& program, std::string targetOs, std::string targetArch);
     ~Monomorphizer();
 
     std::vector<TypeError> run();
