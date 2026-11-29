@@ -118,6 +118,8 @@ private:
                            const std::string& what);
 
     Type sliceType(const Type& element);
+    void rejectSlice(const Type& type, const std::string& what);
+    void checkParameterType(const Type& type, ast::ParamMode mode);
     Type checkIndex(ast::Expression& expr);
     Type checkSlice(ast::Expression& expr);
     ast::Expression elementPointer(const std::string& name, const Type& slice,
@@ -135,6 +137,14 @@ private:
         std::vector<FlowState> continues;
     };
 
+    struct CallAccess {
+        const ast::Expression* expr;
+        std::string name;
+        ast::ParamMode mode;
+        Type type;
+    };
+
+    void checkExclusivity(const std::vector<CallAccess>& arguments);
     bool isCopyType(const Type& type) const;
     std::optional<VarRef> findVar(const std::string& name) const;
     void useVar(const std::string& name);

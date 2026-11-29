@@ -138,6 +138,7 @@ Type TypeChecker::checkOwnershipBuiltin(ast::Expression& expr) {
 
     std::vector<Type> types;
     for (auto& arg : call.args) types.push_back(checkExpression(arg));
+    if (types[0].isSlice()) addError("'" + name + "' cannot be applied to a slice");
     if (name == "swap") {
         checkArgumentMode(call.args[0], ast::ParamMode::Mut, types[0], types[0], "argument 0 of 'swap'");
         checkArgumentMode(call.args[1], ast::ParamMode::Mut, types[1], types[0], "argument 1 of 'swap'");

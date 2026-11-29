@@ -46,11 +46,11 @@ func main() {
 }
 ```
 
-`*[N]T` converts implicitly to `*T`, a pointer to the first element. This is how a byte array is passed as a buffer:
+`*[N]T` converts implicitly to `*T`, a pointer to the first element.
 
 ```agn
 var buf [64]u8
-var n Option<int> = os.ReadFd(fd, &buf, 64)
+var p *u8 = &buf
 ```
 
 ## Arrays
@@ -63,7 +63,7 @@ arr[0] = 5
 var first int = arr[0]
 ```
 
-Array size is a compile-time integer literal. There is no array literal syntax and no slicing; every element is set individually or in a loop.
+Array size is a compile-time integer literal. There is no array literal syntax; every element is set individually or in a loop.
 
 ## Structs
 
@@ -143,15 +143,31 @@ Use [`match`](/en/control-flow/#match) to branch on an enum.
 ## Slices
 
 ```agn
-var arr [5]int
-var all []int = arr[:]
-var mid []int = arr[1:4]
-mid[0] = 100
-var count int = mid.len
+func sum(s []int) int {
+    var total int = 0
+    var i int = 0
+    for i < s.len {
+        total = total + s[i]
+        i = i + 1
+    }
+    return total
+}
+
+func clear(s mut []int) {
+    if s.len > 0 {
+        s[0] = 0
+    }
+}
+
+func main() {
+    var arr [5]int
+    var all int = sum(arr[:])
+    clear(mut arr[1:4])
+}
 ```
 
-A slice `[]T` is a view into an array or another slice: a pointer to the first element and a length. `a[low:high]` takes the elements from `low` up to, but not including, `high`. A missing `low` is 0, and a missing `high` is the length of `a`. `a` must be the name of an array or slice variable. Writing through a slice changes the underlying array. `.len` is the only field, and it is read-only. The zero value is an empty slice.
+A slice `[]T` is a view into an array or another slice: a pointer to the first element and a length. It exists only as a parameter, `s []T` or `s mut []T`. It cannot be stored in a variable or a struct field, returned, declared `own`, be part of another type, or have its address taken. A slice is made in the argument of a call with `a[low:high]`, which takes the elements from `low` up to, but not including, `high`. A missing `low` is 0, and a missing `high` is the length of `a`. `a` must be the name of an array or a slice parameter. Writing through a `mut` slice changes the underlying array. `.len` is the only field, and it is read-only.
 
 Indexing a slice and slicing are checked at run time. A bad index stops the program with `fatal error: slice index out of range`, and bad bounds with `fatal error: slice bounds out of range`, both with exit code 2. Bounds are checked against the length of `a`. Indexing a fixed array is not checked.
 
-A slice does not own its elements. As with `&arr`, a slice of a local array must not be used after the function that declared the array returns. Slices cannot be compared, and an array element type cannot be a slice.
+Slices cannot be compared, and an array element type cannot be a slice.

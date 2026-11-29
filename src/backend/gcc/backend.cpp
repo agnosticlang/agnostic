@@ -714,9 +714,11 @@ struct GccBackend::Impl {
         return materialize(gcc_jit_context_new_cast(ctxt, loc, v.value, i64Ty), i64Ty);
     }
 
-    gcc_jit_rvalue* toBufferPtr(const TypedValue& v) {
-        if (v.type.kind == TypeKind::Ptr) return v.value;
-        return bitcast(toI64(v), ptrTy);
+    std::pair<gcc_jit_rvalue*, gcc_jit_rvalue*> bufferParts(const TypedValue& slice) {
+        auto* structGcc = structTypes.at(slice.type.structName);
+        auto* data = gcc_jit_rvalue_access_field(slice.value, loc, gcc_jit_struct_get_field(structGcc, 0));
+        auto* length = gcc_jit_rvalue_access_field(slice.value, loc, gcc_jit_struct_get_field(structGcc, 1));
+        return {bitcast(data, ptrTy), length};
     }
 
     TypedValue genStdioCall(const std::string& member, std::vector<ast::Expression>& args) {
@@ -761,10 +763,9 @@ struct GccBackend::Impl {
             return TypedValue{callRt("agn_rt_read_char", i64Ty, {}, {}), Type{TypeKind::I64}};
         }
         if (member == "ReadLine") {
-            auto bufVal = genExpr(args[0]);
-            auto lenVal = genExpr(args[1]);
-            auto* bufPtr = toBufferPtr(bufVal);
-            return TypedValue{callRt("agn_rt_read_line", i64Ty, {ptrTy, i64Ty}, {bufPtr, toI64(lenVal)}), Type{TypeKind::I64}};
+            auto buffer = bufferParts(genExpr(args[0]));
+            return TypedValue{callRt("agn_rt_read_line", i64Ty, {ptrTy, i64Ty}, {buffer.first, buffer.second}),
+                              Type{TypeKind::I64}};
         }
         if (member == "Flush") {
             callRt("agn_rt_flush", voidTy, {}, {});
@@ -858,10 +859,10 @@ struct GccBackend::Impl {
             return TypedValue{callRt("agn_rt_close", i64Ty, {i64Ty}, {toI64(genExpr(args[0]))}), Type{TypeKind::I64}};
         }
         if (member == "ReadFd") {
-            auto bufVal = genExpr(args[1]);
-            auto* bufPtr = toBufferPtr(bufVal);
+            auto* fd = toI64(genExpr(args[0]));
+            auto buffer = bufferParts(genExpr(args[1]));
             return wrapOptionInt(callRt("agn_rt_read_fd", i64Ty, {i64Ty, ptrTy, i64Ty},
-                                         {toI64(genExpr(args[0])), bufPtr, toI64(genExpr(args[2]))}),
+                                         {fd, buffer.first, buffer.second}),
                                   "os.ReadFd");
         }
         if (member == "WriteFd") {

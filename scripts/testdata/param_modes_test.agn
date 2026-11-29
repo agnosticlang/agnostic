@@ -44,6 +44,10 @@ func fill(s mut []int, v int) {
     s[0] = v
 }
 
+func bumpSecond(s mut []int) {
+    bump(mut s[1])
+}
+
 func keep(s own string) string {
     return s
 }
@@ -66,8 +70,7 @@ func main() {
     arr[1] = 5
     bump(mut arr[1])
     stdio.Println(arr[1])
-    var s []int = arr[:]
-    bump(mut s[1])
+    bumpSecond(mut arr[:])
     stdio.Println(arr[1])
     fill(mut arr[:], 9)
     stdio.Println(arr[0])

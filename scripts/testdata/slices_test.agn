@@ -10,10 +10,6 @@ struct Point {
     y int
 }
 
-struct View {
-    items []int
-}
-
 enum Color {
     Red, Green
 }
@@ -40,48 +36,67 @@ func head(comptime T type, s []T) T {
     return s[0]
 }
 
-func tail(s []int) []int {
-    return s[1:]
+func sumTail(s []int) int {
+    return sum(s[1:])
+}
+
+func length(s []int) int {
+    return s.len
+}
+
+func put(comptime T type, s mut []T, i int, v T) {
+    s[i] = v
+}
+
+func area(s []Point) int {
+    var p Point = s[1]
+    return p.x * p.y
+}
+
+func byteAt(s []u8, i int) int {
+    return s[i] as int
+}
+
+func call(f func() int) int {
+    return f()
+}
+
+func probe(all []int, mid []int) int {
+    return call(func() int {
+        return all[2] + mid.len
+    })
+}
+
+func describe(s []int) {
+    stdio.PrintlnStr("value $(s[2]) $(s[2]:04d)")
 }
 
 func main() {
     var arr [5]int
-    var all []int = arr[:]
-    fill(mut all, 10)
-    stdio.Println(sum(all))
+    fill(mut arr[:], 10)
+    stdio.Println(sum(arr[:]))
     stdio.Println(arr[4])
-    var mid = arr[1:4]
-    stdio.Println(mid.len)
-    stdio.Println(sum(mid))
-    mid[0] = 100
+    stdio.Println(length(arr[1:4]))
+    stdio.Println(sum(arr[1:4]))
+    put(mut arr[1:4], 0, 100)
     stdio.Println(arr[1])
-    stdio.Println(sum(tail(mid)))
-    var empty []int
-    stdio.Println(empty.len)
+    stdio.Println(sumTail(arr[1:4]))
+    stdio.Println(length(arr[2:2]))
     stdio.Println(sum(arr[2:2]))
-    var v View = View{items: arr[:2]}
-    var items []int = v.items
-    stdio.Println(sum(items))
-    stdio.Println(head(mid))
+    stdio.Println(sum(arr[:2]))
+    stdio.Println(head(arr[1:4]))
     var points [2]Point
-    var ps []Point = points[:]
-    ps[1] = Point{x: 3, y: 4}
-    var p Point = ps[1]
-    stdio.Println(p.x * p.y)
+    put(mut points[:], 1, Point{x: 3, y: 4})
+    stdio.Println(area(points[:]))
     var colors [3]Color
-    var cs []Color = colors[:]
-    cs[2] = Color.Green
-    stdio.Println(head(cs[2:]) as int)
+    put(mut colors[:], 2, Color.Green)
+    stdio.Println(head(colors[2:]) as int)
     var bytes [4]u8
-    var bs []u8 = bytes[:]
-    bs[3] = 200
-    stdio.Println(bs[3] as int)
-    var ptr *int = &all[2]
+    put(mut bytes[:], 3, 200)
+    stdio.Println(byteAt(bytes[:], 3))
+    var ptr *int = &arr[2]
     *ptr = 55
     stdio.Println(arr[2])
-    var get func() int = func() int {
-        return all[2] + mid.len
-    }
-    stdio.Println(get())
-    stdio.PrintlnStr("value $(all[2]) $(all[2]:04d)")
+    stdio.Println(probe(arr[:], arr[1:4]))
+    describe(arr[:])
 }

@@ -256,6 +256,8 @@ expect_llvm_run param_modes "scripts/testdata/param_modes_test.agn" "$(printf '4
 expect_gcc_run param_modes "scripts/testdata/param_modes_test.agn" "$(printf '4\n11\n3\n6\n7\n9\n5\n1005\n5\nabc\n42\n77')"
 expect_llvm_run moves "scripts/testdata/moves_test.agn" "$(printf 'z\nxy\nxy\nxy\nann\nbob\nann\nRL\n21\n27\nann\nloop!!!\nm')"
 expect_gcc_run moves "scripts/testdata/moves_test.agn" "$(printf 'z\nxy\nxy\nxy\nann\nbob\nann\nRL\n21\n27\nann\nloop!!!\nm')"
+expect_llvm_run exclusivity "scripts/testdata/exclusivity_test.agn" "$(printf '24\n6\n21')"
+expect_gcc_run exclusivity "scripts/testdata/exclusivity_test.agn" "$(printf '24\n6\n21')"
 
 expect_freebsd_compile closures "examples/closures.agn"
 expect_freebsd_compile structs "examples/structs.agn"
@@ -420,5 +422,16 @@ expect_reject move_in_loop "scripts/testdata/reject/move_in_loop.agn" "'a' is mo
 expect_reject move_in_match "scripts/testdata/reject/move_in_match.agn" "use of moved value 'a'"
 expect_reject move_field "scripts/testdata/reject/move_field.agn" "cannot move a field out of its owner"
 expect_reject move_borrowed "scripts/testdata/reject/move_borrowed.agn" "cannot move 's': the function does not own this parameter"
+expect_reject excl_same "scripts/testdata/reject/excl_same.agn" "conflicting access: 'p.x' and 'p.x'"
+expect_reject excl_elements "scripts/testdata/reject/excl_elements.agn" "conflicting access: 'arr[]' and 'arr[]'"
+expect_reject excl_part "scripts/testdata/reject/excl_part.agn" "conflicting access: 'p' and 'p.name'"
+expect_reject excl_move "scripts/testdata/reject/excl_move.agn" "conflicting access: 's' and 's'"
+expect_reject excl_closure "scripts/testdata/reject/excl_closure.agn" "conflicting access: 'p' and 'p'"
+expect_reject slice_local "scripts/testdata/reject/slice_local.agn" "cannot be stored in a variable"
+expect_reject slice_field "scripts/testdata/reject/slice_field.agn" "cannot be stored in a struct field"
+expect_reject slice_return "scripts/testdata/reject/slice_return.agn" "cannot be returned"
+expect_reject slice_own "scripts/testdata/reject/slice_own.agn" "a slice parameter cannot be 'own'"
+expect_reject slice_address "scripts/testdata/reject/slice_address.agn" "cannot take the address of a slice"
+expect_reject slice_missing_mut "scripts/testdata/reject/slice_missing_mut.agn" "write 'mut' before the argument"
 
 exit $fail

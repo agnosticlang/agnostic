@@ -24,7 +24,7 @@ description: result, stdio, math, string и os.
 | `PrintChar` | `(ch int)` | пишет один байт |
 | `ReadInt` | `() int` | читает десятичное целое из stdin |
 | `ReadChar` | `() int` | читает один байт из stdin |
-| `ReadLine` | `(buffer *u8, maxlen int) int` | читает строку в `buffer`, возвращает число байт |
+| `ReadLine` | `(buffer mut []u8) int` | читает строку в `buffer`, возвращает число байт |
 | `Flush` | `()` | ничего не делает; вывод небуферизован |
 
 `Print` и `Println` принимают только целые числа; передача `f64`, `string` или `bool` является ошибкой типов, используйте `PrintFloat`/`PrintlnFloat`, `PrintStr`/`PrintlnStr` или `PrintBool`/`PrintlnBool`.
@@ -80,10 +80,10 @@ description: result, stdio, math, string и os.
 | `OpenRead` | `(path string) Option<int>` | value — файловый дескриптор; `some=false` при ошибке |
 | `OpenCreate` | `(path string) Option<int>` | создать/обрезать для записи; value — дескриптор, `some=false` при ошибке |
 | `Close` | `(fd int) int` | |
-| `ReadFd` | `(fd int, buffer *u8, maxlen int) Option<int>` | читает в `buffer`, как `stdio.ReadLine`; value — число прочитанных байт, `some=false` при ошибке |
+| `ReadFd` | `(fd int, buffer mut []u8) Option<int>` | читает в `buffer`, как `stdio.ReadLine`; value — число прочитанных байт, `some=false` при ошибке |
 | `WriteFd` | `(fd int, data string) Option<int>` | value — число записанных байт, `some=false` при ошибке |
 | `Exit` | `(code int)` | немедленно завершает процесс, не выполняя оставшийся код вызывающей функции |
 
-Для массива `buf` типа `[N]u8` передавайте `&buf` в параметр `buffer` у `ReadFd` и `stdio.ReadLine`. См. [Указатели](/ru/types/#указатели).
+Для массива `buf` типа `[N]u8` передавайте `mut buf[:]` в параметр `buffer` у `ReadFd` и `stdio.ReadLine`. Длина буфера ограничивает чтение; `ReadLine` использует один байт под завершающий ноль.
 
 `OpenRead`, `OpenCreate`, `ReadFd` и `WriteFd` возвращают `Option<int>` (см. [Обобщённые структуры](/ru/structs/#обобщённые-структуры-дженерики)) вместо сырого сентинела: `some` равен `true` при успехе и `false` при ошибке, а `value` содержит дескриптор или число байт только когда `some` равен `true` — проверяйте `some` перед тем, как доверять `value`.

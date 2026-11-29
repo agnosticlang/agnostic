@@ -33,3 +33,16 @@ var name string = replace(mut person.name, "")
 ```
 
 A function declared with one of these names takes precedence over the built-in.
+
+## Exclusive access
+
+Within one call, overlapping data can be read several times, or passed once as `mut` or `own`. The method receiver counts as an argument. A variable that a function literal argument captures counts as modified.
+
+```agn
+f(mut p.x, mut p.y)        // allowed: different fields
+f(mut p, p.name)           // error: p.name is part of p
+f(mut a[i], mut a[j])      // error: i and j can be equal
+f(mut v, v.count)          // allowed: count is copied before the call
+```
+
+`swap` is exempt, so `swap(mut a[i], mut a[j])` is allowed.

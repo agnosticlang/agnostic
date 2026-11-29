@@ -299,6 +299,30 @@ Type TypeChecker::resolveDeclaredType(const std::string& text, const std::string
     return t;
 }
 
+static bool containsSlice(const Type& type) {
+    if (type.isSlice()) return true;
+    if (type.pointee && containsSlice(*type.pointee)) return true;
+    if (type.elementType && containsSlice(*type.elementType)) return true;
+    if (type.returnType && containsSlice(*type.returnType)) return true;
+    for (auto& param : type.paramTypes) {
+        if (containsSlice(param.isSlice() ? *param.elementType : param)) return true;
+    }
+    return false;
+}
+
+void TypeChecker::rejectSlice(const Type& type, const std::string& what) {
+    if (containsSlice(type)) addError("a slice can only be a parameter, it cannot be " + what);
+}
+
+void TypeChecker::checkParameterType(const Type& type, ast::ParamMode mode) {
+    if (!type.isSlice()) {
+        rejectSlice(type, "part of another type");
+        return;
+    }
+    rejectSlice(*type.elementType, "part of another type");
+    if (mode == ast::ParamMode::Own) addError("a slice parameter cannot be 'own'");
+}
+
 void TypeChecker::registerStruct(const ast::StructDecl& decl) {
     std::vector<std::pair<std::string, Type>> fields;
     for (auto& f : decl.fields) {
@@ -306,6 +330,7 @@ void TypeChecker::registerStruct(const ast::StructDecl& decl) {
         currentColumn_ = f.column;
         std::string context = "for field '" + f.name + "' of struct '" + decl.name + "'";
         fields.emplace_back(f.name, resolveDeclaredType(f.type, context));
+        rejectSlice(fields.back().second, "stored in a struct field");
     }
     structs_[decl.name] = std::move(fields);
 }
@@ -331,16 +356,19 @@ void TypeChecker::registerFunctionSignature(const std::string& key, const ast::F
         std::string context = "for receiver '" + func.receiver->name + "'";
         sig.receiver = std::make_pair(func.receiver->name, resolveDeclaredType(func.receiver->type, context));
         sig.receiverMode = func.receiver->mode;
+        rejectSlice(sig.receiver->second, "a method receiver");
     }
     for (auto& p : func.params) {
         currentLine_ = p.line;
         currentColumn_ = p.column;
         sig.params.emplace_back(p.name, resolveDeclaredType(p.type, "for parameter '" + p.name + "'"));
         sig.modes.push_back(p.mode);
+        checkParameterType(sig.params.back().second, p.mode);
     }
     currentLine_ = func.line;
     currentColumn_ = func.column;
     sig.returnType = resolveDeclaredType(func.returnType, "for the return value");
+    rejectSlice(sig.returnType, "returned");
     functions_[key] = std::move(sig);
     currentFunction_.clear();
 }
@@ -430,11 +458,8 @@ void TypeChecker::checkArgumentMode(ast::Expression& arg, ast::ParamMode mode, c
         return;
     }
     if (written != ast::ParamMode::Mut) {
-        bool temporarySlice = paramType.isSlice() && std::get_if<ast::MakeSliceExpr>(&arg.node);
-        if (!temporarySlice) {
-            addError(what + " is modified by the call, write 'mut' before the argument");
-            return;
-        }
+        addError(what + " is modified by the call, write 'mut' before the argument");
+        return;
     }
     if (root.empty()) {
         addError(what + " needs a variable, field, or element that can be modified");
@@ -700,6 +725,7 @@ void TypeChecker::checkStatement(ast::Statement& stmt) {
                 addError("type mismatch in variable '" + n->name + "': declared as " + declared.toString() +
                           ", initialized with " + exprType.toString() + conversionHint(*n->value, exprType, declared));
             }
+            rejectSlice(declared.kind == TypeKind::Unknown ? exprType : declared, "stored in a variable");
             consume(*n->value, exprType);
             declareVar(n->name, declared.kind == TypeKind::Unknown ? exprType : declared);
         } else {
@@ -717,6 +743,7 @@ void TypeChecker::checkStatement(ast::Statement& stmt) {
     if (auto* n = std::get_if<ast::AssignmentStmt>(&stmt.node)) {
         Type exprType = checkExpression(n->value);
         auto varType = lookupVar(n->name);
+        if (varType && varType->isSlice()) addError("cannot assign to slice parameter '" + n->name + "'");
         if (varType) {
             requireMutable(n->name, "assign to");
             consume(n->value, exprType);
@@ -1187,6 +1214,7 @@ Type TypeChecker::checkFunctionLiteral(ast::FunctionLiteralExpr& lit) {
         if (p.mode != ast::ParamMode::Read) addError("function literals cannot have 'mut' or 'own' parameters yet");
         frame.readOnly.insert(p.name);
         Type t = resolveDeclaredType(p.type, "for parameter '" + p.name + "' of a function literal");
+        checkParameterType(t, p.mode);
         frame.vars[p.name] = t;
         frame.borrowed.insert(p.name);
         frame.ids[p.name] = nextVarId_;
@@ -1196,6 +1224,7 @@ Type TypeChecker::checkFunctionLiteral(ast::FunctionLiteralExpr& lit) {
     scopeStack_.push_back(std::move(frame));
 
     Type retType = resolveDeclaredType(lit.returnType, "for the return value of a function literal");
+    rejectSlice(retType, "returned");
     returnTypeStack_.push_back(retType);
     int savedLoopDepth = loopDepth_;
     loopDepth_ = 0;
@@ -1380,6 +1409,11 @@ Type TypeChecker::checkExpression(ast::Expression& expr) {
                               conversionHint(n->args[i], argType, sig.params[i].second));
                 }
             }
+            std::vector<CallAccess> accesses;
+            for (size_t i = 0; i < n->args.size() && i < sig.params.size(); i++) {
+                accesses.push_back(CallAccess{&n->args[i], "", sig.mode(i), sig.params[i].second});
+            }
+            checkExclusivity(accesses);
             return sig.returnType;
         }
         auto localType = lookupVar(n->function);
@@ -1504,6 +1538,12 @@ Type TypeChecker::checkExpression(ast::Expression& expr) {
                           conversionHint(n->args[i], argType, sig.params[i].second));
             }
         }
+        std::vector<CallAccess> accesses;
+        if (isMethod) accesses.push_back(CallAccess{nullptr, receiverName, sig.receiverMode, *localType});
+        for (size_t i = 0; i < n->args.size() && i < sig.params.size(); i++) {
+            accesses.push_back(CallAccess{&n->args[i], "", sig.mode(i), sig.params[i].second});
+        }
+        checkExclusivity(accesses);
         if (isMethod && sig.receiverMode == ast::ParamMode::Own) {
             consume(ast::Expression{ast::IdentifierExpr{receiverName}}, *localType);
         }
@@ -1522,6 +1562,7 @@ Type TypeChecker::checkExpression(ast::Expression& expr) {
 
     if (auto* n = std::get_if<ast::AddressOfExpr>(&expr.node)) {
         Type inner = checkExpression(*n->operand);
+        if (inner.isSlice()) addError("cannot take the address of a slice");
         if (auto* deref = std::get_if<ast::DerefExpr>(&n->operand->node)) {
             if (std::get_if<ast::ElementPtrExpr>(&deref->operand->node)) {
                 ast::Expression pointer = std::move(*deref->operand);

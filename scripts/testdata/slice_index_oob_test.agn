@@ -3,9 +3,11 @@
 
 package main
 
+func at(s []int, i int) int {
+    return s[i]
+}
+
 func main() {
     var arr [3]int
-    var s []int = arr[:]
-    var i int = 4
-    var x int = s[i]
+    var x int = at(arr[:], 4)
 }

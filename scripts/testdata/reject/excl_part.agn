@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+struct P {
+    x int
+    name string
+}
+
+func ints(a mut int, b mut int) {}
+
+func both(p mut P, s string) {}
+
+func pair(a mut string, b own string) {}
+
+func run(p mut P, f func()) {}
+
+func main() {
+    var p P = P{x: 1, name: "n"}
+    var arr [2]int
+    var i int = 0
+    var s string = "s"
+    both(mut p, p.name)
+}

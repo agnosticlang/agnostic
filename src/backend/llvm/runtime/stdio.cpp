@@ -165,6 +165,7 @@ extern "C" int64_t agn_rt_read_int() {
 extern "C" int64_t agn_rt_read_char() { return readByte(); }
 
 extern "C" int64_t agn_rt_read_line(char* buf, int64_t maxlen) {
+    if (maxlen <= 0) return 0;
     int64_t i = 0;
     while (i < maxlen - 1) {
         int64_t c = readByte();

@@ -176,11 +176,6 @@ struct Codegen::Impl {
         return builder.CreateICmpNE(v.value, llvm::Constant::getNullValue(v.value->getType()));
     }
 
-    llvm::Value* toBufferPtr(const TypedValue& v) {
-        if (v.type.kind == TypeKind::Ptr) return v.value;
-        return builder.CreateIntToPtr(toI64(v), ptrTy);
-    }
-
     llvm::Value* toI64(const TypedValue& v) {
         if (v.type.kind == TypeKind::Bool) return builder.CreateZExt(v.value, i64Ty);
         if (v.type.kind == TypeKind::F64) return builder.CreateFPToSI(v.value, i64Ty);
@@ -704,10 +699,9 @@ struct Codegen::Impl {
             return TypedValue{call, Type{TypeKind::I64}};
         }
         if (member == "ReadLine") {
-            auto bufVal = genExpr(args[0]);
-            auto lenVal = genExpr(args[1]);
-            auto* bufPtr = toBufferPtr(bufVal);
-            auto* call = rt("agn_rt_read_line", i64Ty, {ptrTy, i64Ty}, {bufPtr, toI64(lenVal)});
+            auto* buffer = genExpr(args[0]).value;
+            auto* call = rt("agn_rt_read_line", i64Ty, {ptrTy, i64Ty},
+                             {builder.CreateExtractValue(buffer, {0}), builder.CreateExtractValue(buffer, {1})});
             return TypedValue{call, Type{TypeKind::I64}};
         }
         if (member == "Flush") {
@@ -817,10 +811,10 @@ struct Codegen::Impl {
             return TypedValue{call, Type{TypeKind::I64}};
         }
         if (member == "ReadFd") {
-            auto bufVal = genExpr(args[1]);
-            auto* bufPtr = toBufferPtr(bufVal);
+            auto* fd = toI64(genExpr(args[0]));
+            auto* buffer = genExpr(args[1]).value;
             auto* call = rt("agn_rt_read_fd", i64Ty, {i64Ty, ptrTy, i64Ty},
-                             {toI64(genExpr(args[0])), bufPtr, toI64(genExpr(args[2]))});
+                             {fd, builder.CreateExtractValue(buffer, {0}), builder.CreateExtractValue(buffer, {1})});
             return wrapOptionInt(call, "os.ReadFd");
         }
         if (member == "WriteFd") {
