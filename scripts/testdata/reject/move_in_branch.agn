@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+struct P {
+    name string
+}
+
+func take(s own string) {}
+
+func main() {
+    var a string = "a"
+    if true {
+        take(own a)
+    }
+    var b string = a
+}

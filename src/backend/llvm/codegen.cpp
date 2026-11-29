@@ -407,6 +407,12 @@ struct Codegen::Impl {
             for (auto& name : n->capturedVars) out.insert(name);
         } else if (auto* n = std::get_if<ast::StructLiteralExpr>(&expr.node)) {
             for (auto& [fname, fexpr] : n->fields) { (void)fname; collectCapturedExpr(fexpr, out); }
+        } else if (auto* n = std::get_if<ast::ReplaceExpr>(&expr.node)) {
+            collectCapturedExpr(*n->target, out);
+            collectCapturedExpr(*n->value, out);
+        } else if (auto* n = std::get_if<ast::SwapExpr>(&expr.node)) {
+            collectCapturedExpr(*n->first, out);
+            collectCapturedExpr(*n->second, out);
         } else if (auto* n = std::get_if<ast::MakeSliceExpr>(&expr.node)) {
             collectCapturedExpr(*n->data, out);
             collectCapturedExpr(*n->low, out);
@@ -972,7 +978,29 @@ struct Codegen::Impl {
         return TypedValue{slice, type};
     }
 
+    TypedValue genReplace(ast::ReplaceExpr& expr) {
+        auto target = genExpr(*expr.target);
+        Type type = *target.type.pointee;
+        auto* value = coerceValue(genExpr(*expr.value), type);
+        auto* old = builder.CreateLoad(llvmType(type), target.value);
+        builder.CreateStore(value, target.value);
+        return TypedValue{old, type};
+    }
+
+    TypedValue genSwap(ast::SwapExpr& expr) {
+        auto first = genExpr(*expr.first);
+        auto second = genExpr(*expr.second);
+        auto* type = llvmType(*first.type.pointee);
+        auto* firstValue = builder.CreateLoad(type, first.value);
+        auto* secondValue = builder.CreateLoad(type, second.value);
+        builder.CreateStore(secondValue, first.value);
+        builder.CreateStore(firstValue, second.value);
+        return TypedValue{llvm::ConstantInt::get(i64Ty, 0), Type{TypeKind::Void}};
+    }
+
     TypedValue genExpr(ast::Expression& expr) {
+        if (auto* n = std::get_if<ast::ReplaceExpr>(&expr.node)) return genReplace(*n);
+        if (auto* n = std::get_if<ast::SwapExpr>(&expr.node)) return genSwap(*n);
         if (auto* n = std::get_if<ast::ElementPtrExpr>(&expr.node)) return genElementPtr(*n);
         if (auto* n = std::get_if<ast::MakeSliceExpr>(&expr.node)) return genMakeSlice(*n);
         if (auto* n = std::get_if<ast::NumberExpr>(&expr.node)) {

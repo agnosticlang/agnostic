@@ -309,6 +309,12 @@ struct GccBackend::Impl {
             for (auto& name : n->capturedVars) out.insert(name);
         } else if (auto* n = std::get_if<ast::StructLiteralExpr>(&expr.node)) {
             for (auto& [fname, fexpr] : n->fields) { (void)fname; collectCapturedExpr(fexpr, out); }
+        } else if (auto* n = std::get_if<ast::ReplaceExpr>(&expr.node)) {
+            collectCapturedExpr(*n->target, out);
+            collectCapturedExpr(*n->value, out);
+        } else if (auto* n = std::get_if<ast::SwapExpr>(&expr.node)) {
+            collectCapturedExpr(*n->first, out);
+            collectCapturedExpr(*n->second, out);
         } else if (auto* n = std::get_if<ast::MakeSliceExpr>(&expr.node)) {
             collectCapturedExpr(*n->data, out);
             collectCapturedExpr(*n->low, out);
@@ -1035,7 +1041,37 @@ struct GccBackend::Impl {
         return TypedValue{gcc_jit_lvalue_as_rvalue(slice), type};
     }
 
+    gcc_jit_lvalue* pointee(const TypedValue& pointer, const Type& type) {
+        auto* typed = bitcast(pointer.value, gcc_jit_type_get_pointer(gccType(type)));
+        return gcc_jit_rvalue_dereference(typed, loc);
+    }
+
+    TypedValue genReplace(ast::ReplaceExpr& expr) {
+        auto target = genExpr(*expr.target);
+        Type type = *target.type.pointee;
+        auto* value = materialize(coerceValue(genExpr(*expr.value), type), gccType(type));
+        auto* slot = pointee(target, type);
+        auto* old = materialize(gcc_jit_lvalue_as_rvalue(slot), gccType(type));
+        gcc_jit_block_add_assignment(curBlock, loc, slot, value);
+        return TypedValue{old, type};
+    }
+
+    TypedValue genSwap(ast::SwapExpr& expr) {
+        auto first = genExpr(*expr.first);
+        auto second = genExpr(*expr.second);
+        Type type = *first.type.pointee;
+        auto* firstSlot = pointee(first, type);
+        auto* secondSlot = pointee(second, type);
+        auto* firstValue = materialize(gcc_jit_lvalue_as_rvalue(firstSlot), gccType(type));
+        auto* secondValue = materialize(gcc_jit_lvalue_as_rvalue(secondSlot), gccType(type));
+        gcc_jit_block_add_assignment(curBlock, loc, firstSlot, secondValue);
+        gcc_jit_block_add_assignment(curBlock, loc, secondSlot, firstValue);
+        return TypedValue{constI64(0), Type{TypeKind::Void}};
+    }
+
     TypedValue genExpr(ast::Expression& expr) {
+        if (auto* n = std::get_if<ast::ReplaceExpr>(&expr.node)) return genReplace(*n);
+        if (auto* n = std::get_if<ast::SwapExpr>(&expr.node)) return genSwap(*n);
         if (auto* n = std::get_if<ast::ElementPtrExpr>(&expr.node)) return genElementPtr(*n);
         if (auto* n = std::get_if<ast::MakeSliceExpr>(&expr.node)) return genMakeSlice(*n);
         if (auto* n = std::get_if<ast::NumberExpr>(&expr.node)) {

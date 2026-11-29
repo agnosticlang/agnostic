@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+#include "parser/typechecker.hpp"
+
+#include <algorithm>
+
+namespace agn::parser {
+
+bool TypeChecker::isCopyType(const Type& type) const {
+    if (type.kind == TypeKind::String || type.kind == TypeKind::Function) return false;
+    if (type.kind == TypeKind::Array) return isCopyType(*type.elementType);
+    if (type.kind != TypeKind::Struct || type.isSlice()) return true;
+    auto found = structs_.find(type.structName);
+    if (found == structs_.end()) return true;
+    for (auto& [name, fieldType] : found->second) {
+        if (!isCopyType(fieldType)) return false;
+    }
+    return true;
+}
+
+std::optional<TypeChecker::VarRef> TypeChecker::findVar(const std::string& name) const {
+    for (size_t i = scopeStack_.size(); i-- > 0;) {
+        auto found = scopeStack_[i].ids.find(name);
+        if (found != scopeStack_[i].ids.end()) return VarRef{found->second, i};
+    }
+    return std::nullopt;
+}
+
+void TypeChecker::useVar(const std::string& name) {
+    auto var = findVar(name);
+    if (var && flow_.moved.count(var->id)) addError("use of moved value '" + name + "'");
+}
+
+void TypeChecker::reviveVar(const std::string& name) {
+    if (auto var = findVar(name)) flow_.moved.erase(var->id);
+}
+
+void TypeChecker::consume(const ast::Expression& expr, const Type& type) {
+    if (isCopyType(type)) return;
+    if (auto* ident = std::get_if<ast::IdentifierExpr>(&expr.node)) {
+        auto var = findVar(ident->name);
+        if (!var) return;
+        for (size_t i = var->frame + 1; i < scopeStack_.size(); i++) {
+            if (scopeStack_[i].isClosure) {
+                addError("cannot move captured variable '" + ident->name + "' out of a closure (use clone)");
+                return;
+            }
+        }
+        if (scopeStack_[var->frame].borrowed.count(ident->name)) {
+            addError("cannot move '" + ident->name + "': the function does not own this parameter (use clone, or "
+                     "declare it 'own')");
+            return;
+        }
+        flow_.moved.insert(var->id);
+        return;
+    }
+    bool isElement = std::get_if<ast::ArrayAccessExpr>(&expr.node) != nullptr;
+    if (auto* deref = std::get_if<ast::DerefExpr>(&expr.node)) {
+        isElement = std::get_if<ast::ElementPtrExpr>(&deref->operand->node) != nullptr;
+    }
+    if (isElement || std::get_if<ast::FieldAccessExpr>(&expr.node)) {
+        addError("cannot move a " + std::string(isElement ? "element" : "field") +
+                 " out of its owner (use clone or replace)");
+    }
+}
+
+static void addMoved(TypeChecker::FlowState& into, const TypeChecker::FlowState& from) {
+    if (!from.reachable) return;
+    into.moved.insert(from.moved.begin(), from.moved.end());
+    into.reachable = true;
+}
+
+TypeChecker::FlowState TypeChecker::mergeBranches(const std::vector<FlowState>& branches, const FlowState& before) {
+    FlowState result;
+    result.reachable = false;
+    for (auto& branch : branches) addMoved(result, branch);
+    if (!result.reachable) result.moved = before.moved;
+    return result;
+}
+
+void TypeChecker::jumpOutOfLoop(bool isBreak) {
+    if (!loops_.empty()) {
+        auto& exits = isBreak ? loops_.back().breaks : loops_.back().continues;
+        exits.push_back(flow_);
+    }
+    flow_.reachable = false;
+}
+
+void TypeChecker::checkLoop(ast::ForStmt& loop) {
+    size_t line = currentLine_;
+    size_t column = currentColumn_;
+    FlowState entry = flow_;
+    loops_.push_back(LoopFlow{nextVarId_, {}, {}});
+    if (loop.condition) expectBool(checkExpression(*loop.condition), "loop condition");
+    FlowState afterCondition = flow_;
+    loopDepth_++;
+    checkBlock(loop.body);
+    loopDepth_--;
+    LoopFlow exits = std::move(loops_.back());
+    loops_.pop_back();
+
+    FlowState back;
+    back.reachable = false;
+    addMoved(back, flow_);
+    for (auto& state : exits.continues) addMoved(back, state);
+
+    currentLine_ = line;
+    currentColumn_ = column;
+    for (int id : back.moved) {
+        if (id < exits.firstInnerId && !entry.moved.count(id)) {
+            addError("'" + varNames_.at(id) + "' is moved inside a loop and not assigned again before the next iteration");
+        }
+    }
+
+    FlowState result;
+    result.reachable = false;
+    if (loop.condition) {
+        addMoved(result, afterCondition);
+        addMoved(result, back);
+    }
+    for (auto& state : exits.breaks) addMoved(result, state);
+    if (!result.reachable) result.moved = entry.moved;
+    flow_ = std::move(result);
+}
+
+Type TypeChecker::checkOwnershipBuiltin(ast::Expression& expr) {
+    auto& call = std::get<ast::CallExpr>(expr.node);
+    std::string name = call.function;
+    size_t expected = name == "clone" ? 1 : 2;
+    if (call.args.size() != expected) {
+        addError("'" + name + "' expects " + std::to_string(expected) + " argument(s)");
+        return Type{TypeKind::Unknown};
+    }
+    if (name == "clone") {
+        Type type = checkExpression(call.args[0]);
+        return lowerClone(expr, type);
+    }
+
+    std::vector<Type> types;
+    for (auto& arg : call.args) types.push_back(checkExpression(arg));
+    if (name == "swap") {
+        checkArgumentMode(call.args[0], ast::ParamMode::Mut, types[0], types[0], "argument 0 of 'swap'");
+        checkArgumentMode(call.args[1], ast::ParamMode::Mut, types[1], types[0], "argument 1 of 'swap'");
+        return Type{TypeKind::Void};
+    }
+    checkArgumentMode(call.args[0], ast::ParamMode::Mut, types[0], types[0], "argument 0 of 'replace'");
+    if (!assignableValue(call.args[1], types[1], types[0])) {
+        addError("'replace' expects a value of type " + types[0].toString() + ", got " + types[1].toString());
+    }
+    consume(call.args[1], types[1]);
+    return types[0];
+}
+
+Type TypeChecker::lowerClone(ast::Expression& expr, const Type& type) {
+    auto& call = std::get<ast::CallExpr>(expr.node);
+    if (isCopyType(type)) {
+        ast::Expression value = std::move(call.args[0]);
+        expr = std::move(value);
+        return type;
+    }
+    if (type.kind == TypeKind::String) {
+        auto left = std::make_unique<ast::Expression>(std::move(call.args[0]));
+        auto right = std::make_unique<ast::Expression>(ast::Expression{ast::StringExpr{""}});
+        expr.node = ast::BinaryExpr{ast::BinaryOp::Concat, std::move(left), std::move(right)};
+        return type;
+    }
+    auto* source = std::get_if<ast::IdentifierExpr>(&call.args[0].node);
+    if (type.kind == TypeKind::Struct && source) {
+        std::string variable = source->name;
+        ast::StructLiteralExpr copy;
+        copy.structName = type.structName;
+        for (auto& [fieldName, fieldType] : structs_.at(type.structName)) {
+            auto object = std::make_unique<ast::Expression>(ast::Expression{ast::IdentifierExpr{variable}});
+            ast::Expression value{ast::FieldAccessExpr{std::move(object), fieldName}};
+            if (fieldType.kind == TypeKind::String) {
+                auto left = std::make_unique<ast::Expression>(std::move(value));
+                auto right = std::make_unique<ast::Expression>(ast::Expression{ast::StringExpr{""}});
+                value = ast::Expression{ast::BinaryExpr{ast::BinaryOp::Concat, std::move(left), std::move(right)}};
+            } else if (!isCopyType(fieldType)) {
+                addError("cannot clone '" + type.toString() + "' yet: field '" + fieldName + "' has type " +
+                         fieldType.toString());
+                return type;
+            }
+            copy.fields.emplace_back(fieldName, std::move(value));
+        }
+        expr.node = std::move(copy);
+        return type;
+    }
+    addError("cannot clone a value of type " + type.toString() +
+             (type.kind == TypeKind::Struct ? " unless it is a variable" : " yet"));
+    return type;
+}
+
+} // namespace agn::parser

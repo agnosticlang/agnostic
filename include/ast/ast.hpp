@@ -125,6 +125,16 @@ struct ArgModeExpr {
     std::unique_ptr<Expression> operand;
 };
 
+struct ReplaceExpr {
+    std::unique_ptr<Expression> target;
+    std::unique_ptr<Expression> value;
+};
+
+struct SwapExpr {
+    std::unique_ptr<Expression> first;
+    std::unique_ptr<Expression> second;
+};
+
 struct SliceExpr {
     std::string name;
     std::unique_ptr<Expression> low;
@@ -152,7 +162,7 @@ struct Expression {
         NumberExpr, FloatExpr, BoolExpr, StringExpr, TemplateStringExpr, IdentifierExpr,
         BinaryExpr, UnaryExpr, CallExpr, MethodCallExpr, ArrayAccessExpr,
         StringIndexExpr, AddressOfExpr, DerefExpr, FieldAccessExpr,
-        FunctionLiteralExpr, StructLiteralExpr, CastExpr, SliceExpr, MakeSliceExpr, ElementPtrExpr, ArgModeExpr> node;
+        FunctionLiteralExpr, StructLiteralExpr, CastExpr, SliceExpr, MakeSliceExpr, ElementPtrExpr, ArgModeExpr, ReplaceExpr, SwapExpr> node;
 };
 
 struct VarDeclStmt {

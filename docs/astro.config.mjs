@@ -48,6 +48,11 @@ export default defineConfig({
           slug: 'structs',
         },
         {
+          label: 'Ownership',
+          translations: { ru: 'Владение' },
+          slug: 'ownership',
+        },
+        {
           label: 'Comptime',
           translations: { ru: 'Comptime-блоки' },
           slug: 'comptime',

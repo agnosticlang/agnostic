@@ -362,13 +362,19 @@ std::optional<Type> TypeChecker::lookupVar(const std::string& name) {
 }
 
 void TypeChecker::declareVar(const std::string& name, const Type& type) {
-    scopeStack_.back().vars[name] = type;
-    scopeStack_.back().readOnly.erase(name);
+    auto& frame = scopeStack_.back();
+    frame.vars[name] = type;
+    frame.readOnly.erase(name);
+    frame.borrowed.erase(name);
+    frame.ids[name] = nextVarId_;
+    varNames_[nextVarId_] = name;
+    nextVarId_++;
 }
 
 void TypeChecker::declareParam(const std::string& name, const Type& type, ast::ParamMode mode) {
     declareVar(name, type);
     if (mode == ast::ParamMode::Read) scopeStack_.back().readOnly.insert(name);
+    if (mode != ast::ParamMode::Own) scopeStack_.back().borrowed.insert(name);
 }
 
 bool TypeChecker::isReadOnly(const std::string& name) const {
@@ -397,17 +403,8 @@ static std::string placeRoot(const ast::Expression& expr) {
     return "";
 }
 
-static bool isCopyType(
-    const std::unordered_map<std::string, std::vector<std::pair<std::string, Type>>>& structs, const Type& type) {
-    if (type.kind == TypeKind::String || type.kind == TypeKind::Function) return false;
-    if (type.kind == TypeKind::Array) return isCopyType(structs, *type.elementType);
-    if (type.kind != TypeKind::Struct || type.isSlice()) return true;
-    auto found = structs.find(type.structName);
-    if (found == structs.end()) return true;
-    for (auto& [name, fieldType] : found->second) {
-        if (!isCopyType(structs, fieldType)) return false;
-    }
-    return true;
+bool TypeChecker::assignableValue(const ast::Expression& expr, const Type& from, const Type& to) const {
+    return assignable(expr, from, to);
 }
 
 void TypeChecker::checkArgumentMode(ast::Expression& arg, ast::ParamMode mode, const Type& type, const Type& paramType,
@@ -426,9 +423,10 @@ void TypeChecker::checkArgumentMode(ast::Expression& arg, ast::ParamMode mode, c
     }
     if (mode == ast::ParamMode::Own) {
         if (written == ast::ParamMode::Mut) addError(what + " takes ownership, write 'own' instead of 'mut'");
-        else if (!written && !root.empty() && !isCopyType(structs_, paramType)) {
+        else if (!written && !root.empty() && !isCopyType(paramType)) {
             addError(what + " takes ownership, write 'own' before the argument");
         }
+        consume(arg, type);
         return;
     }
     if (written != ast::ParamMode::Mut) {
@@ -628,6 +626,8 @@ void TypeChecker::checkFunctionBody(ast::Function& func, const std::string& key,
     comptimeEval_.reset();
     scopeStack_.clear();
     scopeStack_.push_back(ScopeFrame{});
+    flow_ = FlowState{};
+    loops_.clear();
 
     auto& sig = functions_.at(key);
     if (func.receiver) declareParam(func.receiver->name, sig.receiver->second, sig.receiverMode);
@@ -700,6 +700,7 @@ void TypeChecker::checkStatement(ast::Statement& stmt) {
                 addError("type mismatch in variable '" + n->name + "': declared as " + declared.toString() +
                           ", initialized with " + exprType.toString() + conversionHint(*n->value, exprType, declared));
             }
+            consume(*n->value, exprType);
             declareVar(n->name, declared.kind == TypeKind::Unknown ? exprType : declared);
         } else {
             if (declared.isSlice()) n->value = emptySlice(declared);
@@ -716,7 +717,11 @@ void TypeChecker::checkStatement(ast::Statement& stmt) {
     if (auto* n = std::get_if<ast::AssignmentStmt>(&stmt.node)) {
         Type exprType = checkExpression(n->value);
         auto varType = lookupVar(n->name);
-        if (varType) requireMutable(n->name, "assign to");
+        if (varType) {
+            requireMutable(n->name, "assign to");
+            consume(n->value, exprType);
+            reviveVar(n->name);
+        }
         if (!varType) addError("variable '" + n->name + "' not declared" + didYouMean(n->name, visibleVarNames()));
         else if (!assignable(n->value, exprType, *varType)) {
             addError("type mismatch in assignment to '" + n->name + "': expected " + varType->toString() +
@@ -728,6 +733,7 @@ void TypeChecker::checkStatement(ast::Statement& stmt) {
         auto varType = lookupVar(n->name);
         if (!varType) { addError("variable '" + n->name + "' not declared" + didYouMean(n->name, visibleVarNames())); return; }
         requireMutable(n->name, "modify");
+        useVar(n->name);
         if (varType->isSlice()) {
             Type element = *varType->elementType;
             checkIntegerBound(checkExpression(n->index), "slice index");
@@ -736,6 +742,7 @@ void TypeChecker::checkStatement(ast::Statement& stmt) {
                 addError("type mismatch in slice assignment: expected " + element.toString() + ", got " +
                           valueType.toString() + conversionHint(n->value, valueType, element));
             }
+            consume(n->value, valueType);
             auto target = elementPointer(n->name, *varType, std::make_unique<ast::Expression>(std::move(n->index)));
             ast::PointerAssignmentStmt store{std::move(target), std::move(n->value)};
             stmt.node = std::move(store);
@@ -745,6 +752,7 @@ void TypeChecker::checkStatement(ast::Statement& stmt) {
         Type indexType = checkExpression(n->index);
         if (!indexType.isNumeric()) addError("array index must be numeric");
         Type valueType = checkExpression(n->value);
+        consume(n->value, valueType);
         if (!assignable(n->value, valueType, *varType->elementType)) {
             addError("type mismatch in array assignment: expected " + varType->elementType->toString() +
                       ", got " + valueType.toString() + conversionHint(n->value, valueType, *varType->elementType));
@@ -757,6 +765,7 @@ void TypeChecker::checkStatement(ast::Statement& stmt) {
             addError("pointer assignment requires a pointer type, got " + targetType.toString());
         }
         Type valueType = checkExpression(n->value);
+        consume(n->value, valueType);
         if (targetType.kind == TypeKind::Ptr && !assignable(n->value, valueType, *targetType.pointee)) {
             addError("type mismatch in pointer assignment: expected " + targetType.pointee->toString() +
                       ", got " + valueType.toString() + conversionHint(n->value, valueType, *targetType.pointee));
@@ -767,6 +776,7 @@ void TypeChecker::checkStatement(ast::Statement& stmt) {
         Type objType = checkExpression(n->object);
         Type valueType = checkExpression(n->value);
         requireMutable(placeRoot(n->object), "modify");
+        consume(n->value, valueType);
         if (objType.kind != TypeKind::Struct || objType.isSlice()) {
             addError("field assignment requires a struct type, got " + objType.toString());
             return;
@@ -784,23 +794,26 @@ void TypeChecker::checkStatement(ast::Statement& stmt) {
     }
     if (auto* n = std::get_if<ast::IfStmt>(&stmt.node)) {
         expectBool(checkExpression(n->condition), "condition");
+        FlowState before = flow_;
         checkBlock(n->thenBody);
+        FlowState afterThen = flow_;
+        flow_ = before;
         if (n->elseBody) checkBlock(*n->elseBody);
+        flow_ = mergeBranches({afterThen, flow_}, before);
         return;
     }
     if (auto* n = std::get_if<ast::ForStmt>(&stmt.node)) {
-        if (n->condition) expectBool(checkExpression(*n->condition), "loop condition");
-        loopDepth_++;
-        checkBlock(n->body);
-        loopDepth_--;
+        checkLoop(*n);
         return;
     }
     if (std::get_if<ast::BreakStmt>(&stmt.node)) {
         if (loopDepth_ == 0) addError("'break' outside of a loop");
+        jumpOutOfLoop(true);
         return;
     }
     if (std::get_if<ast::ContinueStmt>(&stmt.node)) {
         if (loopDepth_ == 0) addError("'continue' outside of a loop");
+        jumpOutOfLoop(false);
         return;
     }
     if (auto* n = std::get_if<ast::ReturnStmt>(&stmt.node)) {
@@ -811,9 +824,11 @@ void TypeChecker::checkStatement(ast::Statement& stmt) {
                 addError("return type mismatch: expected " + expected.toString() + ", got " + got.toString() +
                           conversionHint(*n->value, got, expected));
             }
+            consume(*n->value, got);
         } else if (expected.kind != TypeKind::Void) {
             addError("function must return a value of type " + expected.toString());
         }
+        flow_.reachable = false;
         return;
     }
     if (auto* n = std::get_if<ast::ExpressionStmt>(&stmt.node)) {
@@ -869,6 +884,8 @@ void TypeChecker::checkMatch(ast::Statement& stmt) {
     }
 
     std::set<int64_t> covered;
+    FlowState beforeArms = flow_;
+    std::vector<FlowState> armStates;
     for (auto& arm : match.arms) {
         for (auto& pattern : arm.patterns) {
             currentLine_ = arm.line;
@@ -876,9 +893,16 @@ void TypeChecker::checkMatch(ast::Statement& stmt) {
             auto value = checkPattern(pattern, subject);
             if (value && !covered.insert(*value).second) addError("duplicate match pattern");
         }
+        flow_ = beforeArms;
         checkBlock(arm.body);
+        armStates.push_back(flow_);
     }
-    if (match.elseBody) checkBlock(*match.elseBody);
+    if (match.elseBody) {
+        flow_ = beforeArms;
+        checkBlock(*match.elseBody);
+        armStates.push_back(flow_);
+    }
+    flow_ = mergeBranches(armStates, beforeArms);
 
     currentLine_ = stmt.line;
     currentColumn_ = stmt.column;
@@ -1103,6 +1127,7 @@ Type TypeChecker::checkIndex(ast::Expression& expr) {
         addError("variable '" + access.name + "' not declared" + didYouMean(access.name, visibleVarNames()));
         return Type{TypeKind::Unknown};
     }
+    useVar(access.name);
     if (varType->isSlice()) {
         checkIntegerBound(indexType, "slice index");
         auto pointer = boxed(elementPointer(access.name, *varType, std::move(access.index)));
@@ -1126,6 +1151,7 @@ Type TypeChecker::checkSlice(ast::Expression& expr) {
         addError("variable '" + source.name + "' not declared" + didYouMean(source.name, visibleVarNames()));
         return Type{TypeKind::Unknown};
     }
+    useVar(source.name);
     bool fromArray = varType->kind == TypeKind::Array;
     if (!fromArray && !varType->isSlice()) {
         addError("cannot slice type " + varType->toString());
@@ -1162,6 +1188,9 @@ Type TypeChecker::checkFunctionLiteral(ast::FunctionLiteralExpr& lit) {
         frame.readOnly.insert(p.name);
         Type t = resolveDeclaredType(p.type, "for parameter '" + p.name + "' of a function literal");
         frame.vars[p.name] = t;
+        frame.borrowed.insert(p.name);
+        frame.ids[p.name] = nextVarId_;
+        varNames_[nextVarId_++] = p.name;
         paramTypes.push_back(t);
     }
     scopeStack_.push_back(std::move(frame));
@@ -1170,7 +1199,12 @@ Type TypeChecker::checkFunctionLiteral(ast::FunctionLiteralExpr& lit) {
     returnTypeStack_.push_back(retType);
     int savedLoopDepth = loopDepth_;
     loopDepth_ = 0;
+    FlowState savedFlow = flow_;
+    auto savedLoops = std::move(loops_);
+    loops_.clear();
     for (auto& stmt : lit.body) checkStatement(stmt);
+    flow_ = std::move(savedFlow);
+    loops_ = std::move(savedLoops);
     loopDepth_ = savedLoopDepth;
     returnTypeStack_.pop_back();
 
@@ -1207,7 +1241,10 @@ Type TypeChecker::checkExpression(ast::Expression& expr) {
                 case ComptimeValue::Kind::Void: break;
             }
         }
-        if (auto v = lookupVar(n->name)) return *v;
+        if (auto v = lookupVar(n->name)) {
+            useVar(n->name);
+            return *v;
+        }
         auto it = functions_.find(n->name);
         if (it != functions_.end() && !it->second.receiver) {
             for (size_t i = 0; i < it->second.params.size(); i++) {
@@ -1294,6 +1331,22 @@ Type TypeChecker::checkExpression(ast::Expression& expr) {
     }
 
     if (auto* n = std::get_if<ast::CallExpr>(&expr.node)) {
+        bool isBuiltin = n->function == "clone" || n->function == "replace" || n->function == "swap";
+        if (isBuiltin && !functions_.count(n->function) && !lookupVar(n->function)) {
+            Type result = checkOwnershipBuiltin(expr);
+            if (auto* call = std::get_if<ast::CallExpr>(&expr.node)) {
+                if (call->args.size() == 2 && call->function == "swap") {
+                    ast::SwapExpr lowered{std::make_unique<ast::Expression>(std::move(call->args[0])),
+                                          std::make_unique<ast::Expression>(std::move(call->args[1]))};
+                    expr.node = std::move(lowered);
+                } else if (call->args.size() == 2 && call->function == "replace") {
+                    ast::ReplaceExpr lowered{std::make_unique<ast::Expression>(std::move(call->args[0])),
+                                             std::make_unique<ast::Expression>(std::move(call->args[1]))};
+                    expr.node = std::move(lowered);
+                }
+            }
+            return result;
+        }
         std::string resolvedName = n->function;
         if (!currentModulePrefix_.empty() && !lookupVar(n->function)) {
             std::string qualified = currentModulePrefix_ + "." + n->function;
@@ -1331,6 +1384,7 @@ Type TypeChecker::checkExpression(ast::Expression& expr) {
         }
         auto localType = lookupVar(n->function);
         if (localType && localType->kind == TypeKind::Function) {
+            useVar(n->function);
             if (n->args.size() != localType->paramTypes.size()) {
                 addError("closure call expects " + std::to_string(localType->paramTypes.size()) +
                           " arguments, got " + std::to_string(n->args.size()));
@@ -1359,6 +1413,7 @@ Type TypeChecker::checkExpression(ast::Expression& expr) {
 
     if (auto* n = std::get_if<ast::MethodCallExpr>(&expr.node)) {
         auto localType = lookupVar(n->object);
+        if (localType) useVar(n->object);
         if (localType && localType->kind == TypeKind::Struct) {
             auto& fields = structs_[localType->structName];
             auto fieldIt = std::find_if(fields.begin(), fields.end(),
@@ -1433,6 +1488,7 @@ Type TypeChecker::checkExpression(ast::Expression& expr) {
         }
         auto& sig = it->second;
         if (isMethod && sig.receiverMode == ast::ParamMode::Mut) requireMutable(n->object, "call a 'mut' method on");
+        std::string receiverName = n->object;
         if (n->args.size() != sig.params.size()) {
             addError("function '" + key + "' expects " + std::to_string(sig.params.size()) +
                       " arguments, got " + std::to_string(n->args.size()));
@@ -1447,6 +1503,9 @@ Type TypeChecker::checkExpression(ast::Expression& expr) {
                           sig.params[i].second.toString() + ", got " + argType.toString() +
                           conversionHint(n->args[i], argType, sig.params[i].second));
             }
+        }
+        if (isMethod && sig.receiverMode == ast::ParamMode::Own) {
+            consume(ast::Expression{ast::IdentifierExpr{receiverName}}, *localType);
         }
         return sig.returnType;
     }
@@ -1538,6 +1597,7 @@ Type TypeChecker::checkExpression(ast::Expression& expr) {
         auto& fields = structs_[n->structName];
         for (auto& [fieldName, fieldExpr] : n->fields) {
             Type valueType = checkExpression(fieldExpr);
+            consume(fieldExpr, valueType);
             auto it = std::find_if(fields.begin(), fields.end(), [&](auto& f) { return f.first == fieldName; });
             if (it == fields.end()) {
                 addError("struct '" + n->structName + "' has no field '" + fieldName + "'" +

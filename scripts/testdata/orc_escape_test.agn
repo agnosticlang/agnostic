@@ -38,7 +38,7 @@ func makeAppender() func(string) -> string {
     var acc string = ""
     var add func(string) -> string = func(part string) -> string {
         acc = acc ++ part
-        return acc
+        return clone(acc)
     }
     return add
 }

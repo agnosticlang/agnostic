@@ -353,5 +353,5 @@ pub fn LexFloatValue(source string, pos int) float {
 
 pub fn LexText(source string, pos int) string {
     var t TokenInfo = classify(source, pos)
-    return t.text
+    return clone(t.text)
 }

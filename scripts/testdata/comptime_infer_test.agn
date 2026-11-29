@@ -17,7 +17,7 @@ enum Color {
     Red, Green
 }
 
-func identity(comptime T type, x T) T {
+func identity(comptime T type, x own T) T {
     return x
 }
 

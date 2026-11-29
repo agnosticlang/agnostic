@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+struct Person {
+    name string
+    age int
+}
+
+func take(s own string) string {
+    return s
+}
+
+func (p own Person) release() string {
+    var out string = replace(mut p.name, "")
+    return out
+}
+
+func main() {
+    var a string = "x" ++ "y"
+    var b string = a
+    a = "z"
+    stdio.PrintlnStr(a)
+    stdio.PrintlnStr(b)
+    var c string = clone(b)
+    stdio.PrintlnStr(take(own c))
+    stdio.PrintlnStr(b)
+    var p Person = Person{name: "ann", age: 30}
+    var q Person = clone(p)
+    var old string = replace(mut p.name, "bob")
+    stdio.PrintlnStr(old)
+    stdio.PrintlnStr(p.name)
+    stdio.PrintlnStr(q.name)
+    var left string = "L"
+    var right string = "R"
+    swap(mut left, mut right)
+    stdio.PrintlnStr(left ++ right)
+    var x int = 1
+    var y int = 2
+    swap(mut x, mut y)
+    stdio.Println(x * 10 + y)
+    var n int = replace(mut x, 7)
+    stdio.Println(n * 10 + x)
+    stdio.PrintlnStr(q.release())
+    var s string = "loop"
+    var i int = 0
+    for i < 3 {
+        var t string = s
+        s = t ++ "!"
+        i = i + 1
+    }
+    stdio.PrintlnStr(s)
+    var flag bool = true
+    var m string = "m"
+    if flag {
+        var gone string = m
+        m = gone
+    }
+    stdio.PrintlnStr(m)
+}

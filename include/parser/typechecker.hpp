@@ -10,6 +10,7 @@
 #include <deque>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -56,6 +57,11 @@ struct FunctionSignature {
 
 class TypeChecker {
 public:
+    struct FlowState {
+        std::set<int> moved;
+        bool reachable = true;
+    };
+
     explicit TypeChecker(Monomorphizer& monomorphizer, std::string targetOs = "linux",
                          std::string targetArch = "x86_64", std::string memMode = "arc");
 
@@ -76,6 +82,8 @@ private:
         bool isClosure = false;
         std::vector<std::string>* captureSet = nullptr;
         std::unordered_set<std::string> readOnly;
+        std::unordered_set<std::string> borrowed;
+        std::unordered_map<std::string, int> ids;
     };
 
     Type resolveType(const std::string& text, std::vector<std::string>& unresolved);
@@ -115,6 +123,34 @@ private:
     ast::Expression elementPointer(const std::string& name, const Type& slice,
                                    std::unique_ptr<ast::Expression> index) const;
     void checkIntegerBound(const Type& type, const std::string& what);
+
+    struct VarRef {
+        int id;
+        size_t frame;
+    };
+
+    struct LoopFlow {
+        int firstInnerId;
+        std::vector<FlowState> breaks;
+        std::vector<FlowState> continues;
+    };
+
+    bool isCopyType(const Type& type) const;
+    std::optional<VarRef> findVar(const std::string& name) const;
+    void useVar(const std::string& name);
+    void reviveVar(const std::string& name);
+    void consume(const ast::Expression& expr, const Type& type);
+    static FlowState mergeBranches(const std::vector<FlowState>& branches, const FlowState& before);
+    void jumpOutOfLoop(bool isBreak);
+    void checkLoop(ast::ForStmt& loop);
+    Type checkOwnershipBuiltin(ast::Expression& expr);
+    Type lowerClone(ast::Expression& expr, const Type& type);
+    bool assignableValue(const ast::Expression& expr, const Type& from, const Type& to) const;
+
+    FlowState flow_;
+    std::vector<LoopFlow> loops_;
+    std::unordered_map<int, std::string> varNames_;
+    int nextVarId_ = 0;
 
     using TypeBindings = std::unordered_map<std::string, std::string>;
 

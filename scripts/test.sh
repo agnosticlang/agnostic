@@ -254,6 +254,8 @@ expect_llvm_run block_scope "scripts/testdata/block_scope_test.agn" "$(printf '2
 expect_gcc_run block_scope "scripts/testdata/block_scope_test.agn" "$(printf '2\n1\ninner\ninner\n1')"
 expect_llvm_run param_modes "scripts/testdata/param_modes_test.agn" "$(printf '4\n11\n3\n6\n7\n9\n5\n1005\n5\nabc\n42\n77')"
 expect_gcc_run param_modes "scripts/testdata/param_modes_test.agn" "$(printf '4\n11\n3\n6\n7\n9\n5\n1005\n5\nabc\n42\n77')"
+expect_llvm_run moves "scripts/testdata/moves_test.agn" "$(printf 'z\nxy\nxy\nxy\nann\nbob\nann\nRL\n21\n27\nann\nloop!!!\nm')"
+expect_gcc_run moves "scripts/testdata/moves_test.agn" "$(printf 'z\nxy\nxy\nxy\nann\nbob\nann\nRL\n21\n27\nann\nloop!!!\nm')"
 
 expect_freebsd_compile closures "examples/closures.agn"
 expect_freebsd_compile structs "examples/structs.agn"
@@ -412,5 +414,11 @@ expect_reject readonly_slice "scripts/testdata/reject/readonly_slice.agn" "canno
 expect_reject missing_mut "scripts/testdata/reject/missing_mut.agn" "argument 0 of 'bump' is modified by the call, write 'mut' before the argument"
 expect_reject missing_own "scripts/testdata/reject/missing_own.agn" "argument 0 of 'keep' takes ownership, write 'own' before the argument"
 expect_reject extra_mut "scripts/testdata/reject/extra_mut.agn" "argument 0 of 'show' is read-only, remove 'mut' or 'own'"
+expect_reject use_after_move "scripts/testdata/reject/use_after_move.agn" "use of moved value 'a'"
+expect_reject move_in_branch "scripts/testdata/reject/move_in_branch.agn" "use of moved value 'a'"
+expect_reject move_in_loop "scripts/testdata/reject/move_in_loop.agn" "'a' is moved inside a loop"
+expect_reject move_in_match "scripts/testdata/reject/move_in_match.agn" "use of moved value 'a'"
+expect_reject move_field "scripts/testdata/reject/move_field.agn" "cannot move a field out of its owner"
+expect_reject move_borrowed "scripts/testdata/reject/move_borrowed.agn" "cannot move 's': the function does not own this parameter"
 
 exit $fail
