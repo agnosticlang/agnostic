@@ -33,6 +33,9 @@ private:
     Lock lock_;
     FetchOptions options_;
     std::map<std::string, std::map<Version, std::string>> versions_;
+    std::map<std::pair<std::string, Version>, Checkout> done_;
+
+    Checkout obtain(const std::string& url, const Version& version);
 };
 
 } // namespace agn::pkg

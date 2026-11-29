@@ -23,6 +23,12 @@ const std::map<Version, std::string>& Store::versions(const std::string& url) {
 }
 
 Checkout Store::get(const std::string& url, const Version& version) {
+    auto found = done_.find({url, version});
+    if (found != done_.end()) return found->second;
+    return done_.emplace(std::make_pair(url, version), obtain(url, version)).first->second;
+}
+
+Checkout Store::obtain(const std::string& url, const Version& version) {
     auto entry = lock_.find({url, version});
     bool refresh = options_.refreshAll || options_.refresh.count(url);
     std::string locked = entry == lock_.end() ? "" : entry->second.commit;
