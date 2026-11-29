@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace agn::parser {
@@ -78,6 +79,8 @@ private:
     Type namedType(const std::string& name);
 
     void registerStruct(const ast::StructDecl& decl);
+    bool structContains(const std::string& outer, const std::string& target,
+                        std::unordered_set<std::string>& visited) const;
     void registerFunctionSignature(const std::string& key, const ast::Function& func);
 
     void checkFunctionBody(ast::Function& func, const std::string& key, const std::string& modulePrefix = "");

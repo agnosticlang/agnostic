@@ -360,13 +360,26 @@ struct GccBackend::Impl {
             (void)fields;
             structTypes[name] = gcc_jit_context_new_opaque_struct(ctxt, loc, ("struct_" + name).c_str());
         }
+        std::unordered_set<std::string> defined;
         for (auto& [name, fields] : checker.structs()) {
-            std::vector<gcc_jit_field*> gfields;
-            for (auto& field : fields) {
-                gfields.push_back(gcc_jit_context_new_field(ctxt, loc, gccType(field.second), field.first.c_str()));
-            }
-            gcc_jit_struct_set_fields(structTypes[name], loc, int(gfields.size()), gfields.data());
+            (void)fields;
+            defineStructFields(name, defined);
         }
+    }
+
+    void defineStructFields(const std::string& name, std::unordered_set<std::string>& defined) {
+        if (!defined.insert(name).second) return;
+        std::vector<gcc_jit_field*> gfields;
+        for (auto& field : checker.structs().at(name)) {
+            defineContainedStructs(field.second, defined);
+            gfields.push_back(gcc_jit_context_new_field(ctxt, loc, gccType(field.second), field.first.c_str()));
+        }
+        gcc_jit_struct_set_fields(structTypes[name], loc, int(gfields.size()), gfields.data());
+    }
+
+    void defineContainedStructs(const Type& type, std::unordered_set<std::string>& defined) {
+        if (type.kind == TypeKind::Struct) defineStructFields(type.structName, defined);
+        if (type.kind == TypeKind::Array) defineContainedStructs(*type.elementType, defined);
     }
 
     gcc_jit_rvalue* getStringLiteral(const std::string& s) {

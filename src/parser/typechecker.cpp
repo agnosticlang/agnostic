@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <unordered_set>
 
 namespace agn::parser {
 
@@ -247,6 +248,18 @@ void TypeChecker::registerStruct(const ast::StructDecl& decl) {
     structs_[decl.name] = std::move(fields);
 }
 
+bool TypeChecker::structContains(const std::string& outer, const std::string& target,
+                                 std::unordered_set<std::string>& visited) const {
+    if (!visited.insert(outer).second) return false;
+    for (auto& [name, type] : structs_.at(outer)) {
+        const Type* inner = &type;
+        while (inner->kind == TypeKind::Array) inner = inner->elementType.get();
+        if (inner->kind != TypeKind::Struct) continue;
+        if (inner->structName == target || structContains(inner->structName, target, visited)) return true;
+    }
+    return false;
+}
+
 void TypeChecker::registerFunctionSignature(const std::string& key, const ast::Function& func) {
     currentFunction_ = key;
     FunctionSignature sig;
@@ -376,6 +389,15 @@ bool TypeChecker::checkProgram(ast::Program& program) {
     program_ = &program;
     for (auto& s : program.structs) structs_[s.name] = {};
     for (auto& s : program.structs) registerStruct(s);
+    for (auto& s : program.structs) {
+        std::unordered_set<std::string> visited;
+        currentLine_ = s.fields.empty() ? 0 : s.fields.front().line;
+        currentColumn_ = s.fields.empty() ? 0 : s.fields.front().column;
+        if (structContains(s.name, s.name, visited)) {
+            addError("struct '" + s.name + "' contains itself by value (use a pointer field)");
+        }
+    }
+    if (!errors_.empty()) return false;
 
     for (auto& f : program.functions) registerFunctionSignature(functionKey(f), f);
     for (auto& [modName, mod] : program.modules) {
