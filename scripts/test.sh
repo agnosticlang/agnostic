@@ -360,6 +360,12 @@ for backend in llvm gcc; do
 done
 expect_windows_run map "scripts/testdata/map_test.agn" "$map_output"
 
+layout_output="$(printf '40\n\nabcde 10 c7 d\n(xy (many -))\n4\npqrstu\n5\n250000')"
+for backend in llvm gcc; do
+    expect_limited_run enum_layout "scripts/testdata/enum_layout_test.agn" "$layout_output" "$backend" 8192
+done
+expect_windows_run enum_layout "scripts/testdata/enum_layout_test.agn" "$layout_output"
+
 enum_output="$(printf '0\n132301\nnamed boxy figure empty\nboxynamed boxy\n4\nheld\nheld!\n4\n16\n1\n650006')"
 for backend in llvm gcc; do
     expect_limited_run enum_data "scripts/testdata/enum_data_test.agn" "$enum_output" "$backend" 8192
@@ -582,6 +588,7 @@ expect_reject vec_move_element "scripts/testdata/reject/vec_move_element.agn" "c
 expect_reject vec_use_after_move "scripts/testdata/reject/vec_use_after_move.agn" "use of moved value 'v'"
 expect_reject vec_wrong_type "scripts/testdata/reject/vec_wrong_type.agn" "'push' expects a value of type string, got i64"
 expect_reject vec_method "scripts/testdata/reject/vec_method.agn" "a Vec has no method 'add'"
+expect_reject enum_clone_box "scripts/testdata/reject/enum_clone_box.agn" "cannot clone 'Tree' yet: its data has type Box<Tree>"
 expect_reject vec_clone_strings "scripts/testdata/reject/vec_clone_strings.agn" "cannot clone a value of type Vec<string>"
 expect_reject enum_borrow_assign "scripts/testdata/reject/enum_borrow_assign.agn" "cannot assign to 'm' while a match arm borrows its data"
 expect_reject enum_borrow_move "scripts/testdata/reject/enum_borrow_move.agn" "cannot move 'm' while a match arm borrows its data"

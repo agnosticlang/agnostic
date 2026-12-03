@@ -3,6 +3,7 @@
 #include "parser/typechecker.hpp"
 #include "helpers.hpp"
 
+#include <algorithm>
 #include <cstdint>
 
 namespace agn::parser {
@@ -22,6 +23,17 @@ size_t TypeChecker::copiedElements(const Type& type) const {
     if (type.kind != TypeKind::Struct || type.isSlice()) return 1;
     auto found = structs_.find(type.structName);
     if (found == structs_.end()) return 1;
+    if (isDataEnum(type)) {
+        auto& decl = dataEnums_.at(type.structName);
+        size_t largest = 0;
+        size_t field = 1;
+        for (size_t count : decl.payloadSizes) {
+            size_t variant = 0;
+            for (size_t i = 0; i < count; i++) variant += copiedElements(found->second[field++].second);
+            largest = std::max(largest, variant);
+        }
+        return 1 + largest;
+    }
     size_t total = 0;
     for (auto& [name, field] : found->second) total += copiedElements(field);
     return total;

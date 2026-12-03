@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
 #include "backend/llvm/codegen.hpp"
+#include "parser/layout.hpp"
 
 #include <llvm/Config/llvm-config.h>
 #include <llvm/IR/BasicBlock.h>
@@ -190,11 +191,47 @@ struct Codegen::Impl {
             (void)fields;
             structTypes[name] = llvm::StructType::create(ctx, "struct." + name);
         }
+        parser::Layout layout(checker);
         for (auto& [name, fields] : checker.structs()) {
             std::vector<llvm::Type*> fieldTypes;
-            for (auto& field : fields) fieldTypes.push_back(llvmType(field.second));
+            if (layout.isEnum(name)) {
+                Type type{TypeKind::Struct};
+                type.structName = name;
+                fieldTypes = {i64Ty, llvm::ArrayType::get(i64Ty, (layout.size(type) - 8) / 8)};
+            } else {
+                for (auto& field : fields) fieldTypes.push_back(llvmType(field.second));
+            }
             structTypes[name]->setBody(fieldTypes);
         }
+    }
+
+    llvm::Value* fieldAddress(llvm::Value* base, const std::string& structName, size_t field) {
+        parser::Layout layout(checker);
+        if (!layout.isEnum(structName)) return builder.CreateStructGEP(structTypes.at(structName), base, unsigned(field));
+        return builder.CreateConstInBoundsGEP1_64(i8Ty, base, layout.fieldOffset(structName, field));
+    }
+
+    template <typename Body>
+    void forEachVariant(llvm::Value* base, const Type& type, Body body) {
+        parser::Layout layout(checker);
+        auto& fields = checker.structs().at(type.structName);
+        auto* tag = builder.CreateLoad(i64Ty, fieldAddress(base, type.structName, 0));
+        auto* doneBB = llvm::BasicBlock::Create(ctx, "variants_done", curFn);
+        for (size_t variant = 0; variant < layout.variantCount(type.structName); variant++) {
+            std::vector<size_t> members;
+            for (size_t i = 1; i < fields.size(); i++) {
+                if (layout.fieldVariant(type.structName, i) == variant) members.push_back(i);
+            }
+            auto* thisBB = llvm::BasicBlock::Create(ctx, "variant", curFn);
+            auto* nextBB = llvm::BasicBlock::Create(ctx, "variant_next", curFn);
+            builder.CreateCondBr(builder.CreateICmpEQ(tag, llvm::ConstantInt::get(i64Ty, variant)), thisBB, nextBB);
+            builder.SetInsertPoint(thisBB);
+            body(members);
+            builder.CreateBr(doneBB);
+            builder.SetInsertPoint(nextBB);
+        }
+        builder.CreateBr(doneBB);
+        builder.SetInsertPoint(doneBB);
     }
 
     llvm::Constant* getStringLiteral(const std::string& s) {
@@ -390,12 +427,16 @@ struct Codegen::Impl {
             callRuntime("agn_rt_free", {ptrTy}, {box});
             builder.CreateBr(doneBB);
             builder.SetInsertPoint(doneBB);
+        } else if (type.kind == TypeKind::Struct && parser::Layout(checker).isEnum(type.structName)) {
+            auto& fields = checker.structs().at(type.structName);
+            forEachVariant(value, type, [&](const std::vector<size_t>& members) {
+                for (size_t i : members) emitDrop(fieldAddress(value, type.structName, i), fields[i].second);
+            });
         } else if (type.kind == TypeKind::Struct) {
             auto& fields = checker.structs().at(type.structName);
             for (size_t i = 0; i < fields.size(); i++) {
                 if (!needsDrop(fields[i].second)) continue;
-                auto* field = builder.CreateStructGEP(structTypes.at(type.structName), value, unsigned(i));
-                emitDrop(field, fields[i].second);
+                emitDrop(fieldAddress(value, type.structName, i), fields[i].second);
             }
         } else {
             auto* counter = entryAlloca(i64Ty, "i");
@@ -460,10 +501,12 @@ struct Codegen::Impl {
         if (type.kind == TypeKind::String) {
             builder.CreateStore(getStringLiteral(""), address);
         } else if (type.kind == TypeKind::Struct) {
+            parser::Layout layout(checker);
+            bool isEnum = layout.isEnum(type.structName);
             auto& fields = checker.structs().at(type.structName);
-            for (size_t i = 0; i < fields.size(); i++) {
-                initStrings(builder.CreateStructGEP(structTypes.at(type.structName), address, unsigned(i)),
-                            fields[i].second);
+            for (size_t i = isEnum ? 1 : 0; i < fields.size(); i++) {
+                if (isEnum && layout.fieldVariant(type.structName, i) != 0) continue;
+                initStrings(fieldAddress(address, type.structName, i), fields[i].second);
             }
         } else {
             auto* counter = entryAlloca(i64Ty, "i");
@@ -706,38 +749,7 @@ struct Codegen::Impl {
         else builder.CreateRet(llvm::Constant::getNullValue(llvmType(curReturnType)));
     }
 
-    unsigned long typeAlign(const Type& t) {
-        if (t.kind == TypeKind::Array) return typeAlign(*t.elementType);
-        if (t.kind != TypeKind::Struct) return typeSize(t);
-        unsigned long align = 1;
-        auto it = checker.structs().find(t.structName);
-        if (it != checker.structs().end()) for (auto& f : it->second) align = std::max(align, typeAlign(f.second));
-        return align;
-    }
-
-    static unsigned long alignUp(unsigned long value, unsigned long align) {
-        return (value + align - 1) / align * align;
-    }
-
-    unsigned long typeSize(const Type& t) {
-        switch (t.kind) {
-            case TypeKind::I64: case TypeKind::U64: case TypeKind::String:
-            case TypeKind::Ptr: case TypeKind::Function:
-                return 8;
-            case TypeKind::I32: case TypeKind::U32: return 4;
-            case TypeKind::I8: case TypeKind::U8: case TypeKind::Bool: return 1;
-            case TypeKind::Array: return typeSize(*t.elementType) * t.arraySize;
-            case TypeKind::Struct: {
-                unsigned long total = 0;
-                auto it = checker.structs().find(t.structName);
-                if (it != checker.structs().end()) {
-                    for (auto& f : it->second) total = alignUp(total, typeAlign(f.second)) + typeSize(f.second);
-                }
-                return alignUp(total, typeAlign(t));
-            }
-            default: return 8;
-        }
-    }
+    unsigned long typeSize(const Type& t) { return parser::Layout(checker).size(t); }
 
     llvm::AllocaInst* entryAlloca(llvm::Type* type, const std::string& name) {
         auto& entry = curFn->getEntryBlock();
@@ -1279,9 +1291,7 @@ struct Codegen::Impl {
             auto& fields = checker.structs().at(objectType.structName);
             for (size_t i = 0; i < fields.size(); i++) {
                 if (fields[i].first != access->field) continue;
-                auto* field = builder.CreateStructGEP(structTypes.at(objectType.structName), object.value,
-                                                      unsigned(i));
-                return pointerTo(field, fields[i].second);
+                return pointerTo(fieldAddress(object.value, objectType.structName, i), fields[i].second);
             }
         }
         if (auto* access = std::get_if<ast::ArrayAccessExpr>(&expr.node)) {
@@ -1585,6 +1595,19 @@ struct Codegen::Impl {
             auto* structTy = structTypes.at(n->structName);
             Type literalType{TypeKind::Struct};
             literalType.structName = n->structName;
+            if (parser::Layout(checker).isEnum(n->structName)) {
+                auto* slot = entryAlloca(structTy, "variant");
+                zeroMemory(slot, literalType);
+                for (auto& [fname, fexpr] : n->fields) {
+                    for (size_t i = 0; i < fields.size(); i++) {
+                        if (fields[i].first != fname) continue;
+                        auto* coerced = coerceValue(genExpr(fexpr), fields[i].second);
+                        builder.CreateStore(coerced, fieldAddress(slot, n->structName, i));
+                        break;
+                    }
+                }
+                return TypedValue{builder.CreateLoad(structTy, slot), literalType};
+            }
             llvm::Value* agg = llvm::Constant::getNullValue(structTy);
             if (n->fields.size() < fields.size() && containsString(literalType)) {
                 auto* initial = entryAlloca(structTy, "defaults");
@@ -1661,9 +1684,7 @@ struct Codegen::Impl {
             auto fieldIt = std::find_if(fields.begin(), fields.end(),
                                          [&](auto& f) { return f.first == expr.member; });
             Type fieldType = fieldIt->second;
-            auto* structTy = structTypes.at(expr.resolvedStructName);
-            unsigned index = unsigned(fieldIt - fields.begin());
-            auto* fieldPtr = builder.CreateStructGEP(structTy, base, index);
+            auto* fieldPtr = fieldAddress(base, expr.resolvedStructName, size_t(fieldIt - fields.begin()));
             auto* closurePtr = builder.CreateLoad(ptrTy, fieldPtr);
             callRuntime("agn_rt_check_function", {ptrTy}, {closurePtr});
             auto* codePtr = builder.CreateLoad(ptrTy, closurePtr);
@@ -1762,7 +1783,7 @@ struct Codegen::Impl {
             for (size_t i = 0; i < fields.size(); i++) {
                 if (fields[i].first == n->field) { idx = i; fieldType = fields[i].second; break; }
             }
-            auto* fieldPtr = builder.CreateStructGEP(structTypes.at(structName), object.value, unsigned(idx));
+            auto* fieldPtr = fieldAddress(object.value, structName, idx);
             auto* toStore = coerceValue(val, fieldType);
             emitDrop(fieldPtr, fieldType);
             builder.CreateStore(toStore, fieldPtr);

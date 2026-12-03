@@ -231,6 +231,17 @@ Type TypeChecker::lowerClone(ast::Expression& expr, const Type& type) {
         expr.node = ast::MapOpExpr{ast::MapOp::Clone, std::move(map), nullptr, nullptr};
         return type;
     }
+    if (isDataEnum(type)) {
+        for (auto& [fieldName, fieldType] : structs_.at(type.structName)) {
+            if (canClone(fieldType)) continue;
+            addError("cannot clone '" + type.toString() + "' yet: its data has type " + fieldType.toString());
+            return type;
+        }
+        std::vector<ast::Expression> arguments;
+        arguments.push_back(std::move(call.args[0]));
+        expr.node = ast::CallExpr{enumCloneFunction(type.structName), std::move(arguments)};
+        return type;
+    }
     auto* source = std::get_if<ast::IdentifierExpr>(&call.args[0].node);
     if (type.kind == TypeKind::Struct && source) {
         std::string variable = source->name;
@@ -257,6 +268,75 @@ Type TypeChecker::lowerClone(ast::Expression& expr, const Type& type) {
     addError("cannot clone a value of type " + type.toString() +
              (type.kind == TypeKind::Struct ? " unless it is a variable" : " yet"));
     return type;
+}
+
+bool TypeChecker::canClone(const Type& type) const {
+    if (isCopyType(type) || type.kind == TypeKind::String) return true;
+    if (type.kind == TypeKind::Vec || type.kind == TypeKind::Map) return isCopyType(*type.pointee);
+    if (type.kind != TypeKind::Struct || type.isSlice()) return false;
+    for (auto& [fieldName, fieldType] : structs_.at(type.structName)) {
+        bool allowed = isDataEnum(type) ? canClone(fieldType)
+                                        : isCopyType(fieldType) || fieldType.kind == TypeKind::String;
+        if (!allowed) return false;
+    }
+    return true;
+}
+
+std::string TypeChecker::enumCloneFunction(const std::string& name) {
+    std::string function = "__clone_";
+    for (char c : name) function += c == '.' ? std::string("__") : std::string(1, c);
+    if (functions_.count(function)) return function;
+
+    const ast::EnumDecl& decl = dataEnums_.at(name);
+    auto identifier = [](const std::string& text) { return ast::Expression{ast::IdentifierExpr{text}}; };
+    ast::MatchStmt match{identifier("value"), {}, std::nullopt, false};
+    for (size_t variant = 0; variant < decl.variants.size(); variant++) {
+        ast::MatchArm arm;
+        arm.line = decl.line;
+        arm.column = decl.column;
+        std::vector<ast::Expression> names;
+        std::vector<ast::Expression> copies;
+        for (size_t i = 0; i < decl.payloadSizes[variant]; i++) {
+            std::string binding = "data" + std::to_string(i);
+            names.push_back(identifier(binding));
+            std::vector<ast::Expression> argument;
+            argument.push_back(identifier(binding));
+            copies.push_back(ast::Expression{ast::CallExpr{"clone", std::move(argument)}});
+        }
+        ast::Expression made;
+        if (decl.payloadSizes[variant] == 0) {
+            auto pattern = std::make_unique<ast::Expression>(identifier(name));
+            arm.patterns.push_back(ast::Expression{ast::FieldAccessExpr{std::move(pattern), decl.variants[variant]}});
+            made = ast::Expression{ast::FieldAccessExpr{std::make_unique<ast::Expression>(identifier(name)),
+                                                        decl.variants[variant]}};
+        } else {
+            arm.patterns.push_back(ast::Expression{ast::MethodCallExpr{name, decl.variants[variant], std::move(names)}});
+            made = ast::Expression{ast::MethodCallExpr{name, decl.variants[variant], std::move(copies)}};
+        }
+        arm.body.push_back(ast::Statement{ast::ReturnStmt{std::move(made)}, decl.line, decl.column});
+        match.arms.push_back(std::move(arm));
+    }
+
+    ast::Function clone;
+    clone.name = function;
+    clone.params.push_back(ast::Parameter{"value", name, false, decl.line, decl.column});
+    clone.returnType = name;
+    clone.line = decl.line;
+    clone.column = decl.column;
+    clone.file = decl.file;
+    clone.body.push_back(ast::Statement{std::move(match), decl.line, decl.column});
+
+    std::string savedFunction = currentFunction_;
+    std::string savedFile = currentFile_;
+    size_t savedLine = currentLine_;
+    size_t savedColumn = currentColumn_;
+    registerFunctionSignature(function, clone);
+    currentFunction_ = savedFunction;
+    currentFile_ = savedFile;
+    currentLine_ = savedLine;
+    currentColumn_ = savedColumn;
+    pendingFunctions_.push_back(std::move(clone));
+    return function;
 }
 
 } // namespace agn::parser

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
 #include "backend/gcc/backend.hpp"
+#include "parser/layout.hpp"
 
 #include <libgccjit.h>
 
@@ -324,14 +325,16 @@ struct GccBackend::Impl {
                 callRt("agn_rt_free", voidTy, {ptrTy}, {box});
                 endWithJump(doneBB);
                 switchBlock(doneBB);
+            } else if (type.kind == TypeKind::Struct && parser::Layout(checker).isEnum(type.structName)) {
+                auto& fields = checker.structs().at(type.structName);
+                forEachVariant(value, type, [&](const std::vector<size_t>& members) {
+                    for (size_t i : members) emitDrop(fieldAddress(value, type.structName, i), fields[i].second);
+                });
             } else if (type.kind == TypeKind::Struct) {
                 auto& fields = checker.structs().at(type.structName);
-                auto* structGcc = structTypes.at(type.structName);
-                auto* typed = bitcast(value, gcc_jit_type_get_pointer(gccType(type)));
                 for (size_t i = 0; i < fields.size(); i++) {
                     if (!needsDrop(fields[i].second)) continue;
-                    auto* field = gcc_jit_rvalue_dereference_field(typed, loc, gcc_jit_struct_get_field(structGcc, i));
-                    emitDrop(gcc_jit_lvalue_get_address(field, loc), fields[i].second);
+                    emitDrop(fieldAddress(value, type.structName, i), fields[i].second);
                 }
             } else {
                 auto* counter = gcc_jit_function_new_local(curFn, loc, i64Ty, "i");
@@ -395,12 +398,12 @@ struct GccBackend::Impl {
             gcc_jit_block_add_assignment(curBlock, loc, gcc_jit_rvalue_dereference(typed, loc),
                                          bitcast(getStringLiteral(""), ptrTy));
         } else if (type.kind == TypeKind::Struct) {
+            parser::Layout layout(checker);
+            bool isEnum = layout.isEnum(type.structName);
             auto& fields = checker.structs().at(type.structName);
-            auto* typed = bitcast(address, gcc_jit_type_get_pointer(gccType(type)));
-            for (size_t i = 0; i < fields.size(); i++) {
-                auto* field = gcc_jit_rvalue_dereference_field(
-                    typed, loc, gcc_jit_struct_get_field(structTypes.at(type.structName), i));
-                initStrings(gcc_jit_lvalue_get_address(field, loc), fields[i].second);
+            for (size_t i = isEnum ? 1 : 0; i < fields.size(); i++) {
+                if (isEnum && layout.fieldVariant(type.structName, i) != 0) continue;
+                initStrings(fieldAddress(address, type.structName, i), fields[i].second);
             }
         } else {
             auto* counter = gcc_jit_function_new_local(curFn, loc, i64Ty, ("init" + std::to_string(tempCounter++)).c_str());
@@ -713,38 +716,7 @@ struct GccBackend::Impl {
         }
     }
 
-    unsigned long typeAlign(const Type& t) {
-        if (t.kind == TypeKind::Array) return typeAlign(*t.elementType);
-        if (t.kind != TypeKind::Struct) return typeSize(t);
-        unsigned long align = 1;
-        auto it = checker.structs().find(t.structName);
-        if (it != checker.structs().end()) for (auto& f : it->second) align = std::max(align, typeAlign(f.second));
-        return align;
-    }
-
-    static unsigned long alignUp(unsigned long value, unsigned long align) {
-        return (value + align - 1) / align * align;
-    }
-
-    unsigned long typeSize(const Type& t) {
-        switch (t.kind) {
-            case TypeKind::I64: case TypeKind::U64: case TypeKind::String:
-            case TypeKind::Ptr: case TypeKind::Function:
-                return 8;
-            case TypeKind::I32: case TypeKind::U32: return 4;
-            case TypeKind::I8: case TypeKind::U8: case TypeKind::Bool: return 1;
-            case TypeKind::Array: return typeSize(*t.elementType) * t.arraySize;
-            case TypeKind::Struct: {
-                unsigned long total = 0;
-                auto it = checker.structs().find(t.structName);
-                if (it != checker.structs().end()) {
-                    for (auto& f : it->second) total = alignUp(total, typeAlign(f.second)) + typeSize(f.second);
-                }
-                return alignUp(total, typeAlign(t));
-            }
-            default: return 8;
-        }
-    }
+    unsigned long typeSize(const Type& t) { return parser::Layout(checker).size(t); }
 
     LocalVar allocSlot(const std::string& name, const Type& type) {
         auto* slot = gcc_jit_function_new_local(curFn, loc, gccType(type), name.c_str());
@@ -776,11 +748,63 @@ struct GccBackend::Impl {
     void defineStructFields(const std::string& name, std::unordered_set<std::string>& defined) {
         if (!defined.insert(name).second) return;
         std::vector<gcc_jit_field*> gfields;
-        for (auto& field : checker.structs().at(name)) {
-            defineContainedStructs(field.second, defined);
-            gfields.push_back(gcc_jit_context_new_field(ctxt, loc, gccType(field.second), field.first.c_str()));
+        for (auto& field : checker.structs().at(name)) defineContainedStructs(field.second, defined);
+        parser::Layout layout(checker);
+        if (layout.isEnum(name)) {
+            Type type{TypeKind::Struct};
+            type.structName = name;
+            int words = int((layout.size(type) - 8) / 8);
+            gfields.push_back(gcc_jit_context_new_field(ctxt, loc, i64Ty, "tag"));
+            gfields.push_back(gcc_jit_context_new_field(ctxt, loc, arrayType(i64Ty, words), "data"));
+        } else {
+            for (auto& field : checker.structs().at(name)) {
+                gfields.push_back(gcc_jit_context_new_field(ctxt, loc, gccType(field.second), field.first.c_str()));
+            }
         }
         gcc_jit_struct_set_fields(structTypes[name], loc, int(gfields.size()), gfields.data());
+    }
+
+    gcc_jit_lvalue* fieldPlace(gcc_jit_rvalue* base, const std::string& structName, size_t field) {
+        parser::Layout layout(checker);
+        Type structType{TypeKind::Struct};
+        structType.structName = structName;
+        if (!layout.isEnum(structName)) {
+            auto* typed = bitcast(base, gcc_jit_type_get_pointer(gccType(structType)));
+            return gcc_jit_rvalue_dereference_field(typed, loc, gcc_jit_struct_get_field(structTypes.at(structName), int(field)));
+        }
+        auto* bytes = bitcast(base, gcc_jit_type_get_pointer(u8Ty));
+        auto* byte = gcc_jit_context_new_array_access(ctxt, loc, bytes, constI64(long(layout.fieldOffset(structName, field))));
+        Type fieldType = checker.structs().at(structName)[field].second;
+        auto* typed = bitcast(gcc_jit_lvalue_get_address(byte, loc), gcc_jit_type_get_pointer(gccType(fieldType)));
+        return gcc_jit_rvalue_dereference(typed, loc);
+    }
+
+    gcc_jit_rvalue* fieldAddress(gcc_jit_rvalue* base, const std::string& structName, size_t field) {
+        return bitcast(gcc_jit_lvalue_get_address(fieldPlace(base, structName, field), loc), ptrTy);
+    }
+
+    template <typename Body>
+    void forEachVariant(gcc_jit_rvalue* base, const Type& type, Body body) {
+        parser::Layout layout(checker);
+        auto& fields = checker.structs().at(type.structName);
+        auto* tag = materialize(gcc_jit_lvalue_as_rvalue(fieldPlace(base, type.structName, 0)), i64Ty);
+        auto* doneBB = gcc_jit_function_new_block(curFn, "variants_done");
+        for (size_t variant = 0; variant < layout.variantCount(type.structName); variant++) {
+            std::vector<size_t> members;
+            for (size_t i = 1; i < fields.size(); i++) {
+                if (layout.fieldVariant(type.structName, i) == variant) members.push_back(i);
+            }
+            auto* thisBB = gcc_jit_function_new_block(curFn, "variant");
+            auto* nextBB = gcc_jit_function_new_block(curFn, "variant_next");
+            auto* same = gcc_jit_context_new_comparison(ctxt, loc, GCC_JIT_COMPARISON_EQ, tag, constI64(long(variant)));
+            endWithConditional(same, thisBB, nextBB);
+            switchBlock(thisBB);
+            body(members);
+            endWithJump(doneBB);
+            switchBlock(nextBB);
+        }
+        endWithJump(doneBB);
+        switchBlock(doneBB);
     }
 
     void defineContainedStructs(const Type& type, std::unordered_set<std::string>& defined) {
@@ -1453,10 +1477,7 @@ struct GccBackend::Impl {
             auto& fields = checker.structs().at(objectType.structName);
             for (size_t i = 0; i < fields.size(); i++) {
                 if (fields[i].first != access->field) continue;
-                auto* structGcc = structTypes.at(objectType.structName);
-                auto* typed = bitcast(object.value, gcc_jit_type_get_pointer(gccType(objectType)));
-                auto* field = gcc_jit_rvalue_dereference_field(typed, loc, gcc_jit_struct_get_field(structGcc, i));
-                return pointerTo(gcc_jit_lvalue_get_address(field, loc), fields[i].second);
+                return pointerTo(fieldAddress(object.value, objectType.structName, i), fields[i].second);
             }
         }
         if (auto* access = std::get_if<ast::ArrayAccessExpr>(&expr.node)) {
@@ -1769,8 +1790,8 @@ struct GccBackend::Impl {
                     if (fields[i].first != fname) continue;
                     auto val = genExpr(fexpr);
                     auto* coerced = coerceValue(val, fields[i].second);
-                    auto* field = gcc_jit_struct_get_field(structGcc, i);
-                    gcc_jit_block_add_assignment(curBlock, loc, gcc_jit_lvalue_access_field(tmp, loc, field), coerced);
+                    auto* place = fieldPlace(gcc_jit_lvalue_get_address(tmp, loc), n->structName, i);
+                    gcc_jit_block_add_assignment(curBlock, loc, place, coerced);
                     break;
                 }
             }
@@ -1979,9 +2000,7 @@ struct GccBackend::Impl {
                 if (fields[i].first == n->field) { idx = i; fieldType = fields[i].second; break; }
             }
             auto* toStore = materialize(coerceValue(TypedValue{computed, val.type}, fieldType), gccType(fieldType));
-            auto* typed = bitcast(object.value, gcc_jit_type_get_pointer(gccType(objectType)));
-            auto* field = gcc_jit_struct_get_field(structTypes.at(objectType.structName), idx);
-            auto* target = gcc_jit_rvalue_dereference_field(typed, loc, field);
+            auto* target = fieldPlace(object.value, objectType.structName, idx);
             emitDrop(gcc_jit_lvalue_get_address(target, loc), fieldType);
             gcc_jit_block_add_assignment(curBlock, loc, target, toStore);
             return;

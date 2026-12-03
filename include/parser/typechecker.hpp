@@ -81,6 +81,7 @@ public:
     }
     const std::unordered_map<std::string, std::vector<std::pair<std::string, Type>>>& structs() const { return structs_; }
     const std::unordered_map<std::string, FunctionSignature>& functions() const { return functions_; }
+    const std::unordered_map<std::string, ast::EnumDecl>& dataEnums() const { return dataEnums_; }
 
 private:
     struct ScopeFrame {
@@ -202,6 +203,8 @@ private:
     void checkLoop(ast::ForStmt& loop);
     Type checkOwnershipBuiltin(ast::Expression& expr);
     Type lowerClone(ast::Expression& expr, const Type& type);
+    bool canClone(const Type& type) const;
+    std::string enumCloneFunction(const std::string& name);
     bool assignableValue(const ast::Expression& expr, const Type& from, const Type& to) const;
 
     FlowState flow_;

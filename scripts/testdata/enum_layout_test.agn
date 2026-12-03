@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+enum Wide {
+    A(string, string, string),
+    B(int, int, int, int),
+    C(u8),
+    D,
+}
+
+enum Tree {
+    Leaf(string),
+    Pair(Box<Tree>, Box<Tree>),
+    Many(Vec<string>),
+    Empty,
+}
+
+enum Nested {
+    One(Wide),
+    Two(string, Wide),
+    Three(Map<string, int>),
+}
+
+func size() -> int {
+    var items [2]Wide
+    unsafe {
+        return (&items[1] as i64) - (&items[0] as i64)
+    }
+}
+
+func name(w Wide) -> string {
+    match w {
+        Wide.A(x, y, z) {
+            return x ++ y ++ z
+        }
+        Wide.B(a, b, c, d) {
+            return "$(a + b + c + d)"
+        }
+        Wide.C(c) {
+            return "c$(c)"
+        }
+        Wide.D {
+            return "d"
+        }
+    }
+}
+
+func count(t Tree) -> int {
+    match t {
+        Tree.Leaf(s) {
+            return 1
+        }
+        Tree.Pair(l, r) {
+            return count(l.value) + count(r.value)
+        }
+        Tree.Many(v) {
+            return v.len
+        }
+        Tree.Empty {
+            return 0
+        }
+    }
+}
+
+func text(t Tree) -> string {
+    match t {
+        Tree.Leaf(s) {
+            return clone(s)
+        }
+        Tree.Pair(l, r) {
+            return "(" ++ text(l.value) ++ " " ++ text(r.value) ++ ")"
+        }
+        Tree.Many(v) {
+            return "many"
+        }
+        Tree.Empty {
+            return "-"
+        }
+    }
+}
+
+func many(n int) -> Vec<string> {
+    var out Vec<string>
+    var i int = 0
+    for i < n {
+        out.push("s" ++ "t")
+        i += 1
+    }
+    return out
+}
+
+func main() {
+    stdio.Println(size())
+    var w Wide
+    stdio.PrintlnStr(name(w))
+    w = Wide.A("a" ++ "b", "c", "d" ++ "e")
+    var copy Wide = clone(w)
+    w = Wide.B(1, 2, 3, 4)
+    stdio.PrintlnStr(name(copy) ++ " " ++ name(w) ++ " " ++ name(clone(Wide.C(7))) ++ " " ++ name(Wide.D))
+
+    var t Tree = Tree.Pair(box(Tree.Leaf("x" ++ "y")), box(Tree.Pair(box(Tree.Many(many(3))), box(Tree.Empty))))
+    stdio.PrintlnStr(text(t))
+    stdio.Println(count(t))
+
+    var n Nested = Nested.Two("p" ++ "q", Wide.A("r", "s" ++ "t", "u"))
+    var m Nested = clone(n)
+    n = Nested.One(Wide.C(9))
+    match m {
+        Nested.Two(s, inner) {
+            stdio.PrintlnStr(s ++ name(inner))
+        }
+        else {
+            stdio.PrintlnStr("?")
+        }
+    }
+    var table Map<string, int>
+    table["k"] = 5
+    var h Nested = Nested.Three(table)
+    match own h {
+        Nested.Three(taken) {
+            stdio.Println(taken["k"])
+        }
+        else {
+        }
+    }
+
+    var list Vec<Wide>
+    var round int = 0
+    var total int = 0
+    for round < 50000 {
+        list.push(Wide.A("a" ++ "b", "c" ++ "d", "e"))
+        list.push(Wide.B(round, 1, 2, 3))
+        list[0] = Wide.C(1)
+        var again Wide = clone(list[1])
+        list[1] = Wide.A("f" ++ "g", "h", "i" ++ "j")
+        var w2 Tree = Tree.Pair(box(Tree.Leaf("x" ++ "y")), box(Tree.Many(many(2))))
+        total += count(w2) + list.len
+        list.clear()
+        round += 1
+    }
+    stdio.Println(total)
+}

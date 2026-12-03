@@ -302,8 +302,8 @@ If any variant has data, the enum differs from a plain one:
 - it cannot be compared with `==` or `!=`, converted with `as int`, or interpolated in a template string;
 - it is a moved type if any of its data is moved, and its data is freed with it;
 - an enum cannot contain itself directly, only through a [`Box`](#box) or a [`Vec`](#vec);
-- it takes as much memory as the data of all its variants together;
-- `clone` works only if all moved data is strings.
+- it takes as much memory as its tag and the data of its largest variant, because the variants share memory;
+- `clone` works if its data consists of copied types, strings, `Vec` and `Map` of copied types, structs whose moved fields are strings, and enums that follow the same rule.
 
 Enums cannot be generic.
 

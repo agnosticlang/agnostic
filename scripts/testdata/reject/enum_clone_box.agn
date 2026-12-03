@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+enum Tree {
+    Leaf(int),
+    Node(Box<Tree>),
+}
+
+func main() {
+    var t Tree = Tree.Leaf(1)
+    var u Tree = clone(t)
+}
