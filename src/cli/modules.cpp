@@ -35,8 +35,7 @@ std::string readFile(const std::string& path) {
 ast::Program parseSource(const std::string& source, const std::string& file) {
     lexer::Lexer lexer(source, file);
     auto tokens = lexer.tokenize();
-    parser::Parser parser(tokens, file, source);
-    return parser.parse();
+    return parser::parse(std::move(tokens), file, source);
 }
 
 std::vector<fs::path> sourceFiles(const fs::path& directory, const std::string& extension) {

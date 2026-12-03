@@ -64,7 +64,7 @@ cmake --build build -j$(nproc)
 
 Нужны файлы разработки LLVM в путях поиска CMake, libgit2 с `pkg-config` и компилятор с поддержкой C++20. См. [Начало работы](/ru/getting-started/). Для цели `windows` при сборке также нужны `clang`, `llvm-lib` и `llvm-dlltool`; если чего-то не хватает, CMake отключает цель и сообщает об этом.
 
-Сборка раскручивает себя сама. Сначала линкуется `agnostic_stage0`, компилятор с лексером на C++ из `old/lexer`, затем он компилирует самостоятельный лексер `src/lexer/lexer.agn`, и итоговый `agnostic` линкуется уже с ним. `-DAGNOSTIC_BOOTSTRAP_COMPILER=<путь>` компилирует `lexer.agn` уже имеющимся компилятором вместо сборки stage 0. `-DAGNOSTIC_BOOTSTRAP=ON` собирает только компилятор с лексером на C++, под именем `agnostic`.
+Сборка раскручивает себя сама. Сначала линкуется `agnostic_stage0`, компилятор с лексером и парсером на C++ из `old/`, затем он компилирует самостоятельные лексер `src/lexer/lexer.agn` и парсер `src/parser/parser.agn`, и итоговый `agnostic` линкуется уже с ними. `-DAGNOSTIC_BOOTSTRAP_COMPILER=<путь>` компилирует `lexer.agn` и `parser.agn` уже имеющимся компилятором вместо сборки stage 0. `-DAGNOSTIC_BOOTSTRAP=ON` собирает только компилятор с лексером и парсером на C++, под именем `agnostic`.
 
 ## Установка из пакета
 

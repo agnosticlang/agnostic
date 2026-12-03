@@ -39,6 +39,7 @@ target_link_libraries(agnostic_lib INTERFACE
     agn_ast
     agn_misc
     agn_lexer
+    agn_syntax
     agn_parser
     agn_backend_llvm
     agn_backend_gcc

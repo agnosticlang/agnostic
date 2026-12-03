@@ -10,10 +10,10 @@ add_executable(agnostic)
 if(AGNOSTIC_EMBED_SHIM)
   target_sources(agnostic PRIVATE ${AGNOSTIC_EMBED_SHIM})
 endif()
-target_link_libraries(agnostic PRIVATE agn_driver agn_pkg agn_parser agn_backend_llvm agn_backend_gcc agn_lexer)
+target_link_libraries(agnostic PRIVATE agn_driver agn_pkg agn_parser agn_backend_llvm agn_backend_gcc agn_syntax agn_lexer)
 
 if(NOT AGNOSTIC_BOOTSTRAP AND NOT AGNOSTIC_BOOTSTRAP_COMPILER)
   add_executable(agnostic_stage0)
   target_link_libraries(agnostic_stage0 PRIVATE agn_driver agn_pkg agn_parser agn_backend_llvm agn_backend_gcc
-                                                agn_lexer_bootstrap)
+                                                agn_syntax_bootstrap agn_lexer_bootstrap)
 endif()

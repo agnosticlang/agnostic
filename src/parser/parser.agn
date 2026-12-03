@@ -1,0 +1,2355 @@
+package main
+
+import "string"
+
+const tkPackage = 0
+const tkImport = 1
+const tkFunc = 2
+const tkVar = 3
+const tkIf = 4
+const tkElse = 5
+const tkFor = 6
+const tkReturn = 7
+const tkStruct = 8
+const tkComptime = 9
+const tkBreak = 10
+const tkContinue = 11
+const tkAs = 12
+const tkIdentifier = 13
+const tkNumber = 14
+const tkFloat = 15
+const tkString = 16
+const tkBool = 17
+const tkPlus = 18
+const tkMinus = 19
+const tkStar = 20
+const tkSlash = 21
+const tkPercent = 22
+const tkAssign = 23
+const tkEqual = 24
+const tkNotEqual = 25
+const tkLess = 26
+const tkLessEqual = 27
+const tkGreater = 28
+const tkGreaterEqual = 29
+const tkAnd = 30
+const tkOr = 31
+const tkNot = 32
+const tkPipe = 33
+const tkCaret = 34
+const tkLShift = 35
+const tkRShift = 36
+const tkLeftParen = 37
+const tkRightParen = 38
+const tkLeftBrace = 39
+const tkRightBrace = 40
+const tkLBracket = 41
+const tkRBracket = 42
+const tkComma = 43
+const tkSemicolon = 44
+const tkColon = 45
+const tkDot = 46
+const tkArrow = 47
+const tkAmpersand = 48
+const tkDoublePlus = 49
+const tkDollar = 50
+const tkNewline = 51
+const tkEof = 52
+
+const opAdd = 0
+const opSub = 1
+const opMul = 2
+const opDiv = 3
+const opMod = 4
+const opEqual = 5
+const opNotEqual = 6
+const opLess = 7
+const opLessEqual = 8
+const opGreater = 9
+const opGreaterEqual = 10
+const opAnd = 11
+const opOr = 12
+const opConcat = 13
+const opBitAnd = 14
+const opBitOr = 15
+const opBitXor = 16
+const opShl = 17
+const opShr = 18
+
+const unaryNeg = 0
+const unaryNot = 1
+
+const modeRead = 0
+const modeMut = 1
+const modeOwn = 2
+
+const formatDecimal = 0
+const formatHex = 1
+const formatHexUpper = 2
+const formatString = 3
+const formatAuto = 4
+
+extern func agn_parser_lex(text string) -> string
+
+struct Tok {
+    kind int
+    line int
+    column int
+    text string
+}
+
+struct Parser {
+    toks Vec<Tok>
+    pos int
+    noStruct bool
+    failed bool
+    errLine int
+    errColumn int
+    errMessage string
+}
+
+struct Param {
+    name string
+    type string
+    isComptime bool
+    line int
+    column int
+    mode int
+}
+
+struct Part {
+    isCode bool
+    text string
+    code Box<Expr>
+    hasSpec bool
+    width int
+    format int
+    padding int
+}
+
+struct FieldInit {
+    name string
+    value Expr
+}
+
+enum Expr {
+    Number(string),
+    Float(string),
+    Bool(bool),
+    Str(string),
+    Template(Vec<Part>),
+    Ident(string),
+    Binary(int, Box<Expr>, Box<Expr>),
+    Unary(int, Box<Expr>),
+    Call(string, Vec<Expr>),
+    ModuleCall(string, string, Vec<Expr>),
+    MethodCall(Box<Expr>, string, Vec<Expr>),
+    Index(Box<Expr>, Box<Expr>),
+    StringIndex(Box<Expr>, Box<Expr>),
+    AddressOf(Box<Expr>),
+    Deref(Box<Expr>),
+    Field(Box<Expr>, string),
+    Function(Vec<Param>, string, Vec<Stmt>),
+    StructLit(string, Vec<FieldInit>),
+    Cast(Box<Expr>, string),
+    Slice(Box<Expr>, Box<Expr>, Box<Expr>),
+    ArgMode(int, Box<Expr>),
+    Array(Vec<Expr>),
+}
+
+struct ConstDecl {
+    name string
+    type string
+    value Expr
+    exported bool
+    line int
+    column int
+}
+
+struct Arm {
+    patterns Vec<Expr>
+    body Vec<Stmt>
+    line int
+    column int
+}
+
+enum Node {
+    VarDecl(string, string, Box<Expr>),
+    Assign(string, Expr),
+    ArrayAssign(Expr, Expr, Expr, bool),
+    PointerAssign(Expr, Expr),
+    FieldAssign(Expr, string, Expr),
+    If(Expr, Vec<Stmt>, bool, Vec<Stmt>),
+    For(Box<Expr>, Vec<Stmt>),
+    Return(Box<Expr>),
+    Expression(Expr),
+    Comptime(Vec<Stmt>),
+    Break,
+    Continue,
+    Const(ConstDecl),
+    Match(Expr, Vec<Arm>, bool, Vec<Stmt>, bool),
+    Unsafe(Vec<Stmt>),
+}
+
+struct Stmt {
+    node Node
+    line int
+    column int
+}
+
+struct Function {
+    name string
+    hasReceiver bool
+    receiver Param
+    params Vec<Param>
+    returnType string
+    body Vec<Stmt>
+    exported bool
+    unsafe bool
+    extern bool
+    line int
+    column int
+}
+
+struct StructDecl {
+    name string
+    typeParams Vec<string>
+    fields Vec<Param>
+    line int
+    column int
+    isEnum bool
+    exported bool
+}
+
+struct EnumDecl {
+    name string
+    variants Vec<string>
+    payloadSizes Vec<int>
+    hasData bool
+    exported bool
+    line int
+    column int
+}
+
+struct Import {
+    path string
+    hasAlias bool
+    alias string
+}
+
+struct Program {
+    packageName string
+    imports Vec<Import>
+    functions Vec<Function>
+    structs Vec<StructDecl>
+    enums Vec<EnumDecl>
+    consts Vec<ConstDecl>
+}
+
+func byteAt(text string, at int) -> int {
+    var c Option<int> = string.charAt(text, at)
+    return c.value
+}
+
+func same(a string, b string) -> bool {
+    return string.compare(a, b) == 0
+}
+
+func isUpper(c int) -> bool {
+    return c >= 65 && c <= 90
+}
+
+func isDigit(c int) -> bool {
+    return c >= 48 && c <= 57
+}
+
+func kindName(kind int) -> string {
+    if kind == tkPackage {
+        return "package"
+    }
+    if kind == tkImport {
+        return "import"
+    }
+    if kind == tkFunc {
+        return "func"
+    }
+    if kind == tkVar {
+        return "var"
+    }
+    if kind == tkIf {
+        return "if"
+    }
+    if kind == tkElse {
+        return "else"
+    }
+    if kind == tkFor {
+        return "for"
+    }
+    if kind == tkReturn {
+        return "return"
+    }
+    if kind == tkStruct {
+        return "struct"
+    }
+    if kind == tkComptime {
+        return "comptime"
+    }
+    if kind == tkBreak {
+        return "break"
+    }
+    if kind == tkContinue {
+        return "continue"
+    }
+    if kind == tkAs {
+        return "as"
+    }
+    if kind == tkIdentifier {
+        return "identifier"
+    }
+    if kind == tkNumber {
+        return "number"
+    }
+    if kind == tkFloat {
+        return "float"
+    }
+    if kind == tkBool {
+        return "bool literal"
+    }
+    if kind == tkString {
+        return "string"
+    }
+    if kind == tkPlus {
+        return "+"
+    }
+    if kind == tkMinus {
+        return "-"
+    }
+    if kind == tkStar {
+        return "*"
+    }
+    if kind == tkSlash {
+        return "/"
+    }
+    if kind == tkPercent {
+        return "%"
+    }
+    if kind == tkAssign {
+        return "="
+    }
+    if kind == tkEqual {
+        return "=="
+    }
+    if kind == tkNotEqual {
+        return "!="
+    }
+    if kind == tkLess {
+        return "<"
+    }
+    if kind == tkLessEqual {
+        return "<="
+    }
+    if kind == tkGreater {
+        return ">"
+    }
+    if kind == tkGreaterEqual {
+        return ">="
+    }
+    if kind == tkAnd {
+        return "&&"
+    }
+    if kind == tkOr {
+        return "||"
+    }
+    if kind == tkNot {
+        return "!"
+    }
+    if kind == tkPipe {
+        return "|"
+    }
+    if kind == tkCaret {
+        return "^"
+    }
+    if kind == tkLShift {
+        return "<<"
+    }
+    if kind == tkRShift {
+        return ">>"
+    }
+    if kind == tkLeftParen {
+        return "("
+    }
+    if kind == tkRightParen {
+        return ")"
+    }
+    if kind == tkLeftBrace {
+        return "{"
+    }
+    if kind == tkRightBrace {
+        return "}"
+    }
+    if kind == tkLBracket {
+        return "["
+    }
+    if kind == tkRBracket {
+        return "]"
+    }
+    if kind == tkComma {
+        return ","
+    }
+    if kind == tkSemicolon {
+        return ";"
+    }
+    if kind == tkColon {
+        return ":"
+    }
+    if kind == tkDot {
+        return "."
+    }
+    if kind == tkArrow {
+        return "->"
+    }
+    if kind == tkAmpersand {
+        return "&"
+    }
+    if kind == tkDoublePlus {
+        return "++"
+    }
+    if kind == tkDollar {
+        return "$"
+    }
+    if kind == tkNewline {
+        return "newline"
+    }
+    if kind == tkEof {
+        return "eof"
+    }
+    return "?"
+}
+
+struct Reader {
+    text string
+    pos int
+}
+
+func readInt(r mut Reader) -> int {
+    var negative bool = false
+    if byteAt(r.text, r.pos) == 45 {
+        negative = true
+        r.pos += 1
+    }
+    var value int = 0
+    for isDigit(byteAt(r.text, r.pos)) {
+        value = value * 10 + byteAt(r.text, r.pos) - 48
+        r.pos += 1
+    }
+    r.pos += 1
+    if negative {
+        return 0 - value
+    }
+    return value
+}
+
+func readText(r mut Reader) -> string {
+    var length int = 0
+    for isDigit(byteAt(r.text, r.pos)) {
+        length = length * 10 + byteAt(r.text, r.pos) - 48
+        r.pos += 1
+    }
+    r.pos += 1
+    var text string = string.substr(r.text, r.pos, length)
+    r.pos += length
+    return text
+}
+
+func readTokens(r mut Reader) -> Vec<Tok> {
+    var toks Vec<Tok>
+    var count int = readInt(mut r)
+    var i int = 0
+    for i < count {
+        var kind int = readInt(mut r)
+        var line int = readInt(mut r)
+        var column int = readInt(mut r)
+        toks.push(Tok{kind: kind, line: line, column: column, text: readText(mut r)})
+        i += 1
+    }
+    return toks
+}
+
+func newParser(toks own Vec<Tok>) -> Parser {
+    return Parser{toks: toks, pos: 0, noStruct: false, failed: false, errLine: 0, errColumn: 0, errMessage: ""}
+}
+
+func kindAt(p Parser, offset int) -> int {
+    var at int = p.pos + offset
+    if p.failed || at >= p.toks.len {
+        return tkEof
+    }
+    return p.toks[at].kind
+}
+
+func cur(p Parser) -> int {
+    return kindAt(p, 0)
+}
+
+func lineAt(p Parser, offset int) -> int {
+    var at int = p.pos + offset
+    if at >= p.toks.len {
+        return 0
+    }
+    return p.toks[at].line
+}
+
+func columnAt(p Parser, offset int) -> int {
+    var at int = p.pos + offset
+    if at >= p.toks.len {
+        return 0
+    }
+    return p.toks[at].column
+}
+
+func textAt(p Parser, offset int) -> string {
+    var at int = p.pos + offset
+    if p.failed || at >= p.toks.len {
+        return ""
+    }
+    return clone(p.toks[at].text)
+}
+
+func isWord(p Parser, offset int, word string) -> bool {
+    var at int = p.pos + offset
+    if kindAt(p, offset) != tkIdentifier {
+        return false
+    }
+    return same(p.toks[at].text, word)
+}
+
+func advance(p mut Parser) {
+    p.pos += 1
+}
+
+func skipNewlines(p mut Parser) {
+    for cur(p) == tkNewline {
+        advance(mut p)
+    }
+}
+
+func failAt(p mut Parser, line int, column int, message string) {
+    if p.failed {
+        return
+    }
+    p.failed = true
+    p.errLine = line
+    p.errColumn = column
+    p.errMessage = clone(message)
+}
+
+func fail(p mut Parser, message string) {
+    failAt(mut p, lineAt(p, 0), columnAt(p, 0), message)
+}
+
+func failPrevious(p mut Parser, message string) {
+    failAt(mut p, lineAt(p, 0 - 1), columnAt(p, 0 - 1), message)
+}
+
+func expect(p mut Parser, kind int) {
+    if cur(p) != kind {
+        if cur(p) == tkSemicolon {
+            fail(mut p, "';' is not used, end a statement with a new line")
+            return
+        }
+        fail(mut p, "expected " ++ kindName(kind) ++ ", found " ++ kindName(cur(p)))
+        return
+    }
+    advance(mut p)
+}
+
+func placeholder() -> Expr {
+    return Expr.Bool(false)
+}
+
+func take(b mut Box<Expr>) -> Expr {
+    return replace(mut b.value, placeholder())
+}
+
+func startsConstDecl(p Parser, offset int) -> bool {
+    return isWord(p, offset, "const") && kindAt(p, offset + 1) == tkIdentifier
+}
+
+func parseProgram(p mut Parser) -> Program {
+    var program Program
+    skipNewlines(mut p)
+    expect(mut p, tkPackage)
+    if cur(p) != tkIdentifier {
+        fail(mut p, "expected package name")
+        return program
+    }
+    program.packageName = textAt(p, 0)
+    advance(mut p)
+    skipNewlines(mut p)
+
+    for cur(p) == tkImport {
+        advance(mut p)
+        if cur(p) != tkString {
+            fail(mut p, "expected import path string")
+            return program
+        }
+        program.imports.push(Import{path: textAt(p, 0), hasAlias: false, alias: ""})
+        advance(mut p)
+        if cur(p) == tkAs {
+            advance(mut p)
+            if cur(p) != tkIdentifier {
+                fail(mut p, "expected a name after 'as'")
+                return program
+            }
+            program.imports[program.imports.len - 1].hasAlias = true
+            program.imports[program.imports.len - 1].alias = textAt(p, 0)
+            advance(mut p)
+        }
+        skipNewlines(mut p)
+    }
+
+    for cur(p) != tkEof {
+        skipNewlines(mut p)
+        if cur(p) == tkEof {
+            break
+        }
+        var isPublicType bool = isWord(p, 0, "pub") &&
+            (kindAt(p, 1) == tkStruct || (isWord(p, 1, "enum") && kindAt(p, 2) == tkIdentifier))
+        if isPublicType {
+            advance(mut p)
+        }
+        if cur(p) == tkStruct {
+            program.structs.push(parseStructDecl(mut p))
+            program.structs[program.structs.len - 1].exported = isPublicType
+        } else if isWord(p, 0, "enum") && kindAt(p, 1) == tkIdentifier {
+            var decl EnumDecl = parseEnumDecl(mut p, mut program.structs)
+            if p.failed {
+                return program
+            }
+            decl.exported = isPublicType
+            if decl.hasData {
+                program.structs[program.structs.len - 1].exported = isPublicType
+            }
+            program.enums.push(decl)
+        } else if startsConstDecl(p, 0) {
+            program.consts.push(parseConstDecl(mut p))
+            skipNewlines(mut p)
+        } else if isWord(p, 0, "pub") && startsConstDecl(p, 1) {
+            advance(mut p)
+            var decl ConstDecl = parseConstDecl(mut p)
+            decl.exported = true
+            program.consts.push(decl)
+            skipNewlines(mut p)
+        } else {
+            program.functions.push(parseFunction(mut p))
+        }
+    }
+    return program
+}
+
+func parseConstDecl(p mut Parser) -> ConstDecl {
+    advance(mut p)
+    var name string = textAt(p, 0)
+    var line int = lineAt(p, 0)
+    var column int = columnAt(p, 0)
+    var exported bool = isUpper(byteAt(name, 0))
+    advance(mut p)
+    var type string = tryParseType(mut p)
+    expect(mut p, tkAssign)
+    var value Expr = parseExpression(mut p)
+    return ConstDecl{name: name, type: type, value: value, exported: exported, line: line, column: column}
+}
+
+func tryParseType(p mut Parser) -> string {
+    if cur(p) == tkLBracket && kindAt(p, 1) != tkRBracket {
+        advance(mut p)
+        var size string = ""
+        if cur(p) == tkNumber || cur(p) == tkIdentifier {
+            size = textAt(p, 0)
+        } else {
+            fail(mut p, "expected an array size, a number or a constant")
+            return ""
+        }
+        advance(mut p)
+        expect(mut p, tkRBracket)
+        var element string = tryParseType(mut p)
+        if string.len(element) == 0 {
+            fail(mut p, "expected an element type after the array size")
+            return ""
+        }
+        return "[" ++ size ++ "]" ++ element
+    }
+    if cur(p) == tkLBracket && kindAt(p, 1) == tkRBracket {
+        advance(mut p)
+        advance(mut p)
+        var element string = tryParseType(mut p)
+        if string.len(element) == 0 {
+            fail(mut p, "expected element type after '[]'")
+            return ""
+        }
+        return "[]" ++ element
+    }
+    if cur(p) == tkStar {
+        advance(mut p)
+        var pointee string = tryParseType(mut p)
+        if string.len(pointee) == 0 {
+            fail(mut p, "expected pointee type after '*'")
+            return ""
+        }
+        return "*" ++ pointee
+    }
+    if cur(p) == tkFunc {
+        return parseFunctionTypeString(mut p)
+    }
+    if cur(p) == tkIdentifier {
+        var t string = textAt(p, 0)
+        advance(mut p)
+        if cur(p) == tkDot && kindAt(p, 1) == tkIdentifier {
+            advance(mut p)
+            t = t ++ "." ++ textAt(p, 0)
+            advance(mut p)
+        }
+        if cur(p) == tkLess {
+            t = t ++ parseGenericArgsString(mut p)
+        }
+        return t
+    }
+    return ""
+}
+
+func parseGenericArgsString(p mut Parser) -> string {
+    expect(mut p, tkLess)
+    var out string = "<"
+    var first bool = true
+    for cur(p) != tkGreater && cur(p) != tkRShift && !p.failed {
+        if !first {
+            out = out ++ ","
+        }
+        first = false
+        var t string = tryParseType(mut p)
+        if string.len(t) == 0 {
+            fail(mut p, "expected type argument")
+        }
+        out = out ++ t
+        if cur(p) == tkComma {
+            advance(mut p)
+        }
+    }
+    consumeClosingAngle(mut p)
+    return out ++ ">"
+}
+
+func looksLikeGenericArgsHead(p Parser) -> bool {
+    if cur(p) != tkLess {
+        return false
+    }
+    var offset int = 1
+    var depth int = 1
+    for depth > 0 {
+        if offset > 64 {
+            return false
+        }
+        var k int = kindAt(p, offset)
+        if k == tkIdentifier || k == tkComma || k == tkLBracket || k == tkRBracket || k == tkDot {
+        } else if k == tkLess {
+            depth += 1
+        } else if k == tkGreater {
+            depth -= 1
+        } else if k == tkRShift {
+            depth -= 2
+        } else {
+            return false
+        }
+        offset += 1
+    }
+    if depth != 0 {
+        return false
+    }
+    return kindAt(p, offset) == tkLeftBrace
+}
+
+func consumeClosingAngle(p mut Parser) {
+    if cur(p) == tkGreater {
+        advance(mut p)
+        return
+    }
+    if cur(p) == tkRShift {
+        p.toks[p.pos].kind = tkGreater
+        return
+    }
+    fail(mut p, "expected '>' to close generic type argument list")
+}
+
+func parseFunctionTypeString(p mut Parser) -> string {
+    expect(mut p, tkFunc)
+    expect(mut p, tkLeftParen)
+    var params string = ""
+    var count int = 0
+    for cur(p) != tkRightParen && !p.failed {
+        var t string = tryParseType(mut p)
+        if string.len(t) == 0 {
+            fail(mut p, "expected parameter type in function type")
+        }
+        if count > 0 {
+            params = params ++ ","
+        }
+        params = params ++ t
+        count += 1
+        if cur(p) == tkComma {
+            advance(mut p)
+        }
+    }
+    expect(mut p, tkRightParen)
+
+    var ret string = "void"
+    if cur(p) == tkArrow {
+        advance(mut p)
+        var t string = tryParseType(mut p)
+        if string.len(t) == 0 {
+            fail(mut p, "expected return type after '->'")
+        }
+        ret = t
+    } else {
+        var t string = tryParseType(mut p)
+        if string.len(t) > 0 {
+            ret = t
+        }
+    }
+    return "func(" ++ params ++ ")->" ++ ret
+}
+
+func parseParamList(p mut Parser) -> Vec<Param> {
+    var params Vec<Param>
+    skipNewlines(mut p)
+    for cur(p) != tkRightParen && !p.failed {
+        var isComptime bool = false
+        if cur(p) == tkComptime {
+            isComptime = true
+            advance(mut p)
+        }
+        if cur(p) != tkIdentifier {
+            fail(mut p, "expected parameter name")
+            return params
+        }
+        var name string = textAt(p, 0)
+        var line int = lineAt(p, 0)
+        var column int = columnAt(p, 0)
+        advance(mut p)
+        if cur(p) == tkColon {
+            advance(mut p)
+        }
+        var mode int = parseParamMode(mut p)
+        var type string = tryParseType(mut p)
+        if string.len(type) == 0 {
+            fail(mut p, "expected parameter type")
+            return params
+        }
+        params.push(Param{name: name, type: type, isComptime: isComptime, line: line, column: column, mode: mode})
+        if cur(p) == tkComma {
+            advance(mut p)
+        }
+        skipNewlines(mut p)
+    }
+    return params
+}
+
+func parseParamMode(p mut Parser) -> int {
+    var isMut bool = isWord(p, 0, "mut")
+    if !isMut && !isWord(p, 0, "own") {
+        return modeRead
+    }
+    var next int = kindAt(p, 1)
+    if next == tkIdentifier || next == tkStar || next == tkFunc || next == tkLBracket {
+        advance(mut p)
+        if isMut {
+            return modeMut
+        }
+        return modeOwn
+    }
+    return modeRead
+}
+
+func parseArgList(p mut Parser) -> Vec<Expr> {
+    var saved bool = p.noStruct
+    p.noStruct = false
+    var args Vec<Expr>
+    skipNewlines(mut p)
+    for cur(p) != tkRightParen && !p.failed {
+        var isMut bool = isWord(p, 0, "mut")
+        if (isMut || isWord(p, 0, "own")) && (kindAt(p, 1) == tkIdentifier || kindAt(p, 1) == tkStar) {
+            advance(mut p)
+            var mode int = modeOwn
+            if isMut {
+                mode = modeMut
+            }
+            args.push(Expr.ArgMode(mode, box(parseExpression(mut p))))
+        } else {
+            args.push(parseExpression(mut p))
+        }
+        skipNewlines(mut p)
+        if cur(p) == tkComma {
+            advance(mut p)
+        }
+        skipNewlines(mut p)
+    }
+    p.noStruct = saved
+    expect(mut p, tkRightParen)
+    return args
+}
+
+func parseOptionalReturnType(p mut Parser) -> string {
+    if cur(p) == tkArrow {
+        advance(mut p)
+    }
+    return tryParseType(mut p)
+}
+
+func parseBlock(p mut Parser) -> Vec<Stmt> {
+    var openLine int = lineAt(p, 0 - 1)
+    var openColumn int = columnAt(p, 0 - 1)
+    skipNewlines(mut p)
+    var stmts Vec<Stmt>
+    for cur(p) != tkRightBrace && !p.failed {
+        if cur(p) == tkEof {
+            failAt(mut p, openLine, openColumn, "this block is never closed with '}'")
+            return stmts
+        }
+        stmts.push(parseStatement(mut p))
+        skipNewlines(mut p)
+    }
+    expect(mut p, tkRightBrace)
+    skipNewlines(mut p)
+    return stmts
+}
+
+func emptyParam() -> Param {
+    return Param{name: "", type: "", isComptime: false, line: 0, column: 0, mode: modeRead}
+}
+
+func parseFunction(p mut Parser) -> Function {
+    var function Function
+    var isPub bool = false
+    if isWord(p, 0, "pub") {
+        advance(mut p)
+        isPub = true
+    }
+    var isExtern bool = isWord(p, 0, "extern") && kindAt(p, 1) == tkFunc
+    var isUnsafe bool = isWord(p, 0, "unsafe") && kindAt(p, 1) == tkFunc
+    if isExtern || isUnsafe {
+        advance(mut p)
+    }
+    expect(mut p, tkFunc)
+
+    function.receiver = emptyParam()
+    if cur(p) == tkLeftParen {
+        advance(mut p)
+        if cur(p) != tkIdentifier {
+            fail(mut p, "expected receiver name")
+            return function
+        }
+        var recvName string = textAt(p, 0)
+        var recvLine int = lineAt(p, 0)
+        var recvColumn int = columnAt(p, 0)
+        advance(mut p)
+        var recvMode int = parseParamMode(mut p)
+        var recvType string = tryParseType(mut p)
+        if string.len(recvType) == 0 {
+            fail(mut p, "expected receiver type")
+            return function
+        }
+        expect(mut p, tkRightParen)
+        function.hasReceiver = true
+        function.receiver = Param{name: recvName, type: recvType, isComptime: false, line: recvLine,
+                                  column: recvColumn, mode: recvMode}
+    }
+
+    if cur(p) != tkIdentifier {
+        fail(mut p, "expected function name")
+        return function
+    }
+    function.name = textAt(p, 0)
+    function.line = lineAt(p, 0)
+    function.column = columnAt(p, 0)
+    advance(mut p)
+
+    expect(mut p, tkLeftParen)
+    function.params = parseParamList(mut p)
+    expect(mut p, tkRightParen)
+
+    function.returnType = parseOptionalReturnType(mut p)
+
+    if isExtern {
+        if function.hasReceiver {
+            fail(mut p, "a method cannot be 'extern'")
+            return function
+        }
+        skipNewlines(mut p)
+        if cur(p) == tkLeftBrace {
+            fail(mut p, "an extern function is written in C++ and has no body")
+            return function
+        }
+    } else {
+        skipNewlines(mut p)
+        expect(mut p, tkLeftBrace)
+        function.body = parseBlock(mut p)
+    }
+
+    function.exported = isPub || isUpper(byteAt(function.name, 0))
+    function.unsafe = isUnsafe || isExtern
+    function.extern = isExtern
+    return function
+}
+
+func parseStructDecl(p mut Parser) -> StructDecl {
+    var decl StructDecl
+    expect(mut p, tkStruct)
+    if cur(p) != tkIdentifier {
+        fail(mut p, "expected struct name")
+        return decl
+    }
+    decl.name = textAt(p, 0)
+    decl.line = lineAt(p, 0)
+    decl.column = columnAt(p, 0)
+    advance(mut p)
+
+    if cur(p) == tkLess {
+        advance(mut p)
+        for cur(p) != tkGreater && !p.failed {
+            if cur(p) != tkIdentifier {
+                fail(mut p, "expected type parameter name")
+                return decl
+            }
+            decl.typeParams.push(textAt(p, 0))
+            advance(mut p)
+            if cur(p) == tkComma {
+                advance(mut p)
+            }
+        }
+        expect(mut p, tkGreater)
+    }
+
+    skipNewlines(mut p)
+    expect(mut p, tkLeftBrace)
+    skipNewlines(mut p)
+
+    for cur(p) != tkRightBrace && !p.failed {
+        if cur(p) != tkIdentifier {
+            fail(mut p, "expected field name")
+            return decl
+        }
+        var name string = textAt(p, 0)
+        var line int = lineAt(p, 0)
+        var column int = columnAt(p, 0)
+        advance(mut p)
+        if cur(p) == tkColon {
+            advance(mut p)
+        }
+        var type string = tryParseType(mut p)
+        if string.len(type) == 0 {
+            fail(mut p, "expected field type")
+            return decl
+        }
+        decl.fields.push(Param{name: name, type: type, isComptime: false, line: line, column: column, mode: modeRead})
+        if cur(p) == tkComma {
+            advance(mut p)
+        }
+        skipNewlines(mut p)
+    }
+    expect(mut p, tkRightBrace)
+    skipNewlines(mut p)
+    return decl
+}
+
+func parseEnumDecl(p mut Parser, dataTypes mut Vec<StructDecl>) -> EnumDecl {
+    var decl EnumDecl
+    advance(mut p)
+    decl.name = textAt(p, 0)
+    decl.line = lineAt(p, 0)
+    decl.column = columnAt(p, 0)
+    advance(mut p)
+    if cur(p) == tkLess {
+        fail(mut p, "generic enums are not supported")
+        return decl
+    }
+    skipNewlines(mut p)
+    expect(mut p, tkLeftBrace)
+    skipNewlines(mut p)
+    var payload Vec<Param>
+    payload.push(Param{name: "tag", type: "i64", isComptime: false, line: decl.line, column: decl.column, mode: modeRead})
+    for cur(p) != tkRightBrace && !p.failed {
+        if cur(p) != tkIdentifier {
+            fail(mut p, "expected enum variant name")
+            return decl
+        }
+        var variant string = textAt(p, 0)
+        decl.variants.push(clone(variant))
+        advance(mut p)
+        var count int = 0
+        if cur(p) == tkLeftParen {
+            advance(mut p)
+            skipNewlines(mut p)
+            for cur(p) != tkRightParen && !p.failed {
+                var line int = lineAt(p, 0)
+                var column int = columnAt(p, 0)
+                var type string = tryParseType(mut p)
+                if string.len(type) == 0 {
+                    fail(mut p, "expected a type in the data of variant '" ++ variant ++ "'")
+                    return decl
+                }
+                payload.push(Param{name: variant ++ "_$(count)", type: type, isComptime: false, line: line,
+                                   column: column, mode: modeRead})
+                count += 1
+                skipNewlines(mut p)
+                if cur(p) != tkComma {
+                    break
+                }
+                advance(mut p)
+                skipNewlines(mut p)
+            }
+            expect(mut p, tkRightParen)
+            if count == 0 {
+                fail(mut p, "variant '" ++ variant ++ "' has empty parentheses, remove them")
+                return decl
+            }
+            decl.hasData = true
+        }
+        decl.payloadSizes.push(count)
+        if cur(p) == tkComma {
+            advance(mut p)
+        }
+        skipNewlines(mut p)
+    }
+    expect(mut p, tkRightBrace)
+    skipNewlines(mut p)
+    if decl.hasData {
+        var typeParams Vec<string>
+        dataTypes.push(StructDecl{name: clone(decl.name), typeParams: typeParams, fields: payload, line: decl.line,
+                                  column: decl.column, isEnum: true, exported: false})
+    }
+    return decl
+}
+
+func parseStatement(p mut Parser) -> Stmt {
+    var line int = lineAt(p, 0)
+    var column int = columnAt(p, 0)
+    return Stmt{node: parseStatementBody(mut p), line: line, column: column}
+}
+
+func parseStatementBody(p mut Parser) -> Node {
+    var kind int = cur(p)
+    if kind == tkVar {
+        return parseVarDecl(mut p)
+    }
+    if kind == tkIf {
+        return parseIf(mut p)
+    }
+    if kind == tkFor {
+        return parseFor(mut p)
+    }
+    if kind == tkReturn {
+        return parseReturn(mut p)
+    }
+    if kind == tkComptime {
+        expect(mut p, tkComptime)
+        skipNewlines(mut p)
+        expect(mut p, tkLeftBrace)
+        return Node.Comptime(parseBlock(mut p))
+    }
+    if kind == tkBreak {
+        advance(mut p)
+        return Node.Break
+    }
+    if kind == tkContinue {
+        advance(mut p)
+        return Node.Continue
+    }
+    if kind == tkIdentifier {
+        if startsConstDecl(p, 0) {
+            return Node.Const(parseConstDecl(mut p))
+        }
+        if startsMatch(p) {
+            return parseMatch(mut p)
+        }
+        if isWord(p, 0, "unsafe") && kindAt(p, 1) == tkLeftBrace {
+            advance(mut p)
+            advance(mut p)
+            return Node.Unsafe(parseBlock(mut p))
+        }
+    }
+    return parseSimpleStatement(mut p)
+}
+
+func endsStatement(p Parser, offset int) -> bool {
+    var kind int = kindAt(p, offset)
+    return kind == tkNewline || kind == tkRightBrace || kind == tkEof
+}
+
+func rejectIncrement(p mut Parser) {
+    if cur(p) != tkIdentifier {
+        return
+    }
+    if kindAt(p, 1) == tkDoublePlus && endsStatement(p, 2) {
+        failAt(mut p, lineAt(p, 1), columnAt(p, 1),
+               "'++' joins strings, to add one write '" ++ textAt(p, 0) ++ " += 1'")
+        return
+    }
+    if kindAt(p, 1) == tkMinus && kindAt(p, 2) == tkMinus && endsStatement(p, 3) {
+        failAt(mut p, lineAt(p, 1), columnAt(p, 1), "there is no '--', write '" ++ textAt(p, 0) ++ " -= 1'")
+    }
+}
+
+func compoundOperator(p Parser) -> int {
+    var kind int = cur(p)
+    var width int = 1
+    if kind == tkDoublePlus || kind == tkLShift || kind == tkRShift {
+        width = 2
+    }
+    if kindAt(p, 1) != tkAssign || lineAt(p, 1) != lineAt(p, 0) || columnAt(p, 1) != columnAt(p, 0) + width {
+        return 0 - 1
+    }
+    if kind == tkPlus {
+        return opAdd
+    }
+    if kind == tkMinus {
+        return opSub
+    }
+    if kind == tkStar {
+        return opMul
+    }
+    if kind == tkSlash {
+        return opDiv
+    }
+    if kind == tkPercent {
+        return opMod
+    }
+    if kind == tkDoublePlus {
+        return opConcat
+    }
+    if kind == tkAmpersand {
+        return opBitAnd
+    }
+    if kind == tkPipe {
+        return opBitOr
+    }
+    if kind == tkCaret {
+        return opBitXor
+    }
+    if kind == tkLShift {
+        return opShl
+    }
+    if kind == tkRShift {
+        return opShr
+    }
+    return 0 - 1
+}
+
+func isCompound(p Parser) -> bool {
+    return compoundOperator(p) >= 0
+}
+
+func canRepeat(target Expr) -> bool {
+    match target {
+        Expr.Ident(name) {
+            return true
+        }
+        Expr.Deref(operand) {
+            return canRepeat(operand.value)
+        }
+        Expr.Field(object, field) {
+            return canRepeat(object.value)
+        }
+        Expr.Index(object, index) {
+            if !canRepeat(object.value) {
+                return false
+            }
+            match index.value {
+                Expr.Number(value) {
+                    return true
+                }
+                Expr.Str(value) {
+                    return true
+                }
+                Expr.Ident(name) {
+                    return true
+                }
+                else {
+                    return false
+                }
+            }
+        }
+        else {
+            return false
+        }
+    }
+}
+
+func parseSimpleStatement(p mut Parser) -> Node {
+    rejectIncrement(mut p)
+    var start int = p.pos
+    var target Expr = parseExpression(mut p)
+
+    var op int = compoundOperator(p)
+    if op >= 0 {
+        var opLine int = lineAt(p, 0)
+        var opColumn int = columnAt(p, 0)
+        if !canRepeat(target) {
+            failAt(mut p, opLine, opColumn, "the left side of a compound assignment must be a variable, a field, " ++
+                   "or an element indexed by a variable, a number, or a string literal")
+            return Node.Expression(target)
+        }
+        advance(mut p)
+        advance(mut p)
+        skipNewlines(mut p)
+        var operand Expr = parseExpression(mut p)
+        if p.failed {
+            return Node.Expression(target)
+        }
+        var end int = p.pos
+        p.pos = start
+        var previous Expr = parseExpression(mut p)
+        p.pos = end
+        var value Expr = Expr.Binary(op, box(previous), box(operand))
+        return assignment(mut p, own target, own value, opLine, opColumn, true)
+    }
+
+    if cur(p) != tkAssign {
+        return Node.Expression(target)
+    }
+    var line int = lineAt(p, 0)
+    var column int = columnAt(p, 0)
+    advance(mut p)
+    skipNewlines(mut p)
+    var value Expr = parseExpression(mut p)
+    return assignment(mut p, own target, own value, line, column, false)
+}
+
+func assignment(p mut Parser, target own Expr, value own Expr, line int, column int, compound bool) -> Node {
+    match own target {
+        Expr.Ident(name) {
+            return Node.Assign(name, value)
+        }
+        Expr.Index(object, index) {
+            return Node.ArrayAssign(take(mut object), take(mut index), value, compound)
+        }
+        Expr.Field(object, field) {
+            return Node.FieldAssign(take(mut object), field, value)
+        }
+        Expr.Deref(operand) {
+            return Node.PointerAssign(take(mut operand), value)
+        }
+        else {
+            failAt(mut p, line, column, "this expression cannot be assigned to")
+            return Node.Expression(value)
+        }
+    }
+}
+
+func parseVarDecl(p mut Parser) -> Node {
+    expect(mut p, tkVar)
+    if cur(p) != tkIdentifier {
+        fail(mut p, "expected variable name")
+        var none Box<Expr>
+        return Node.VarDecl("", "", none)
+    }
+    var name string = textAt(p, 0)
+    advance(mut p)
+    if cur(p) == tkColon {
+        advance(mut p)
+    }
+    var type string = tryParseType(mut p)
+    var value Box<Expr>
+    if cur(p) == tkAssign {
+        advance(mut p)
+        skipNewlines(mut p)
+        value = box(parseExpression(mut p))
+    }
+    return Node.VarDecl(name, type, value)
+}
+
+func parseHeaderExpression(p mut Parser) -> Expr {
+    var saved bool = p.noStruct
+    p.noStruct = true
+    var expr Expr = parseExpression(mut p)
+    p.noStruct = saved
+    return expr
+}
+
+func parseIf(p mut Parser) -> Node {
+    expect(mut p, tkIf)
+    var condition Expr = parseHeaderExpression(mut p)
+    skipNewlines(mut p)
+    expect(mut p, tkLeftBrace)
+    var thenBody Vec<Stmt> = parseBlock(mut p)
+
+    var hasElse bool = false
+    var elseBody Vec<Stmt>
+    if cur(p) == tkElse {
+        advance(mut p)
+        skipNewlines(mut p)
+        hasElse = true
+        if cur(p) == tkIf {
+            elseBody.push(parseStatement(mut p))
+        } else {
+            expect(mut p, tkLeftBrace)
+            elseBody = parseBlock(mut p)
+        }
+    }
+    return Node.If(condition, thenBody, hasElse, elseBody)
+}
+
+func startsMatch(p Parser) -> bool {
+    if !isWord(p, 0, "match") {
+        return false
+    }
+    var next int = kindAt(p, 1)
+    return !(next == tkAssign || next == tkDot || next == tkLeftParen || next == tkLBracket || next == tkNewline ||
+             next == tkRightBrace || next == tkEof)
+}
+
+func parseMatch(p mut Parser) -> Node {
+    advance(mut p)
+    var takes bool = false
+    if isWord(p, 0, "own") && kindAt(p, 1) != tkLeftBrace && kindAt(p, 1) != tkDot {
+        advance(mut p)
+        takes = true
+    }
+    var subject Expr = parseHeaderExpression(mut p)
+    skipNewlines(mut p)
+    expect(mut p, tkLeftBrace)
+    skipNewlines(mut p)
+    var arms Vec<Arm>
+    var hasElse bool = false
+    var elseBody Vec<Stmt>
+    for cur(p) != tkRightBrace && !p.failed {
+        if cur(p) == tkElse {
+            if hasElse {
+                fail(mut p, "match has more than one 'else' arm")
+                break
+            }
+            advance(mut p)
+            skipNewlines(mut p)
+            expect(mut p, tkLeftBrace)
+            hasElse = true
+            elseBody = parseBlock(mut p)
+            continue
+        }
+        var line int = lineAt(p, 0)
+        var column int = columnAt(p, 0)
+        var patterns Vec<Expr>
+        patterns.push(parseHeaderExpression(mut p))
+        for cur(p) == tkComma {
+            advance(mut p)
+            skipNewlines(mut p)
+            patterns.push(parseHeaderExpression(mut p))
+        }
+        skipNewlines(mut p)
+        expect(mut p, tkLeftBrace)
+        var body Vec<Stmt> = parseBlock(mut p)
+        arms.push(Arm{patterns: patterns, body: body, line: line, column: column})
+    }
+    expect(mut p, tkRightBrace)
+    return Node.Match(subject, arms, hasElse, elseBody, takes)
+}
+
+func parseFor(p mut Parser) -> Node {
+    expect(mut p, tkFor)
+    var condition Box<Expr>
+    if cur(p) == tkVar {
+        fail(mut p, "'for' takes only a condition, declare the variable before the loop")
+        var body Vec<Stmt>
+        return Node.For(condition, body)
+    }
+    if cur(p) != tkLeftBrace {
+        condition = box(parseHeaderExpression(mut p))
+    }
+    skipNewlines(mut p)
+    expect(mut p, tkLeftBrace)
+    return Node.For(condition, parseBlock(mut p))
+}
+
+func parseReturn(p mut Parser) -> Node {
+    expect(mut p, tkReturn)
+    var value Box<Expr>
+    if cur(p) != tkNewline && cur(p) != tkRightBrace {
+        value = box(parseExpression(mut p))
+    }
+    return Node.Return(value)
+}
+
+func parseExpression(p mut Parser) -> Expr {
+    return parseOr(mut p)
+}
+
+func binary(op int, left own Expr, right own Expr) -> Expr {
+    return Expr.Binary(op, box(left), box(right))
+}
+
+func parseOr(p mut Parser) -> Expr {
+    var left Expr = parseAnd(mut p)
+    for cur(p) == tkOr {
+        advance(mut p)
+        skipNewlines(mut p)
+        var right Expr = parseAnd(mut p)
+        left = binary(opOr, own left, own right)
+    }
+    return left
+}
+
+func parseAnd(p mut Parser) -> Expr {
+    var left Expr = parseBitOr(mut p)
+    for cur(p) == tkAnd {
+        advance(mut p)
+        skipNewlines(mut p)
+        var right Expr = parseEquality(mut p)
+        left = binary(opAnd, own left, own right)
+    }
+    return left
+}
+
+func parseBitOr(p mut Parser) -> Expr {
+    var left Expr = parseBitXor(mut p)
+    for cur(p) == tkPipe && !isCompound(p) {
+        advance(mut p)
+        skipNewlines(mut p)
+        var right Expr = parseBitXor(mut p)
+        left = binary(opBitOr, own left, own right)
+    }
+    return left
+}
+
+func parseBitXor(p mut Parser) -> Expr {
+    var left Expr = parseBitAnd(mut p)
+    for cur(p) == tkCaret && !isCompound(p) {
+        advance(mut p)
+        skipNewlines(mut p)
+        var right Expr = parseBitAnd(mut p)
+        left = binary(opBitXor, own left, own right)
+    }
+    return left
+}
+
+func parseBitAnd(p mut Parser) -> Expr {
+    var left Expr = parseEquality(mut p)
+    for cur(p) == tkAmpersand && !isCompound(p) {
+        advance(mut p)
+        skipNewlines(mut p)
+        var right Expr = parseEquality(mut p)
+        left = binary(opBitAnd, own left, own right)
+    }
+    return left
+}
+
+func parseEquality(p mut Parser) -> Expr {
+    var left Expr = parseComparison(mut p)
+    for cur(p) == tkEqual || cur(p) == tkNotEqual {
+        var op int = opEqual
+        if cur(p) == tkNotEqual {
+            op = opNotEqual
+        }
+        advance(mut p)
+        skipNewlines(mut p)
+        var right Expr = parseComparison(mut p)
+        left = binary(op, own left, own right)
+    }
+    return left
+}
+
+func comparisonOperator(kind int) -> int {
+    if kind == tkLess {
+        return opLess
+    }
+    if kind == tkLessEqual {
+        return opLessEqual
+    }
+    if kind == tkGreater {
+        return opGreater
+    }
+    if kind == tkGreaterEqual {
+        return opGreaterEqual
+    }
+    return 0 - 1
+}
+
+func parseComparison(p mut Parser) -> Expr {
+    var left Expr = parseShift(mut p)
+    for comparisonOperator(cur(p)) >= 0 {
+        var op int = comparisonOperator(cur(p))
+        advance(mut p)
+        skipNewlines(mut p)
+        var right Expr = parseAdditive(mut p)
+        left = binary(op, own left, own right)
+    }
+    return left
+}
+
+func parseShift(p mut Parser) -> Expr {
+    var left Expr = parseAdditive(mut p)
+    for (cur(p) == tkLShift || cur(p) == tkRShift) && !isCompound(p) {
+        var op int = opShl
+        if cur(p) == tkRShift {
+            op = opShr
+        }
+        advance(mut p)
+        skipNewlines(mut p)
+        var right Expr = parseAdditive(mut p)
+        left = binary(op, own left, own right)
+    }
+    return left
+}
+
+func parseAdditive(p mut Parser) -> Expr {
+    var left Expr = parseMultiplicative(mut p)
+    for (cur(p) == tkPlus || cur(p) == tkMinus || cur(p) == tkDoublePlus) && !isCompound(p) {
+        var op int = opAdd
+        if cur(p) == tkMinus {
+            op = opSub
+        } else if cur(p) == tkDoublePlus {
+            op = opConcat
+        }
+        advance(mut p)
+        skipNewlines(mut p)
+        var right Expr = parseMultiplicative(mut p)
+        left = binary(op, own left, own right)
+    }
+    return left
+}
+
+func parseMultiplicative(p mut Parser) -> Expr {
+    var left Expr = parseCast(mut p)
+    for (cur(p) == tkStar || cur(p) == tkSlash || cur(p) == tkPercent) && !isCompound(p) {
+        var op int = opMul
+        if cur(p) == tkSlash {
+            op = opDiv
+        } else if cur(p) == tkPercent {
+            op = opMod
+        }
+        advance(mut p)
+        skipNewlines(mut p)
+        var right Expr = parseCast(mut p)
+        left = binary(op, own left, own right)
+    }
+    return left
+}
+
+func parseCast(p mut Parser) -> Expr {
+    var expr Expr = parseUnary(mut p)
+    for cur(p) == tkAs {
+        advance(mut p)
+        var targetType string = ""
+        if cur(p) == tkIdentifier {
+            targetType = textAt(p, 0)
+            advance(mut p)
+        } else {
+            targetType = tryParseType(mut p)
+            if string.len(targetType) == 0 {
+                fail(mut p, "expected type after 'as'")
+            }
+        }
+        expr = Expr.Cast(box(expr), targetType)
+    }
+    return expr
+}
+
+func parseUnary(p mut Parser) -> Expr {
+    var kind int = cur(p)
+    if kind == tkMinus {
+        advance(mut p)
+        return Expr.Unary(unaryNeg, box(parseUnary(mut p)))
+    }
+    if kind == tkNot {
+        advance(mut p)
+        return Expr.Unary(unaryNot, box(parseUnary(mut p)))
+    }
+    if kind == tkAmpersand {
+        advance(mut p)
+        return Expr.AddressOf(box(parseUnary(mut p)))
+    }
+    if kind == tkStar {
+        advance(mut p)
+        return Expr.Deref(box(parseUnary(mut p)))
+    }
+    return parsePrimary(mut p)
+}
+
+func isSpace(c int) -> bool {
+    return c == 32 || c == 9 || c == 13 || c == 10
+}
+
+func trim(text string) -> string {
+    var start int = 0
+    var end int = string.len(text)
+    for start < end && isSpace(byteAt(text, start)) {
+        start += 1
+    }
+    for end > start && isSpace(byteAt(text, end - 1)) {
+        end -= 1
+    }
+    return string.substr(text, start, end - start)
+}
+
+struct Spec {
+    expr string
+    has bool
+    width int
+    format int
+    padding int
+}
+
+func parseFormatSpec(text string) -> Spec {
+    var colon int = 0 - 1
+    var depth int = 0
+    var at int = 0
+    var n int = string.len(text)
+    for at < n {
+        var c int = byteAt(text, at)
+        if c == 91 {
+            depth += 1
+        } else if c == 93 {
+            depth -= 1
+        } else if c == 58 && depth == 0 {
+            colon = at
+        }
+        at += 1
+    }
+    if colon < 0 {
+        return Spec{expr: clone(text), has: false, width: 0 - 1, format: formatAuto, padding: 32}
+    }
+    var exprPart string = trim(string.substr(text, 0, colon))
+    var formatPart string = trim(string.substr(text, colon + 1, n - colon - 1))
+    var size int = string.len(formatPart)
+    if size == 0 {
+        return Spec{expr: clone(text), has: false, width: 0 - 1, format: formatAuto, padding: 32}
+    }
+    var spec Spec = Spec{expr: exprPart, has: true, width: 0 - 1, format: formatAuto, padding: 32}
+    var i int = 0
+    if byteAt(formatPart, 0) == 48 {
+        spec.padding = 48
+        i = 1
+    }
+    var digits int = 0
+    var width int = 0
+    for i < size && isDigit(byteAt(formatPart, i)) {
+        width = width * 10 + byteAt(formatPart, i) - 48
+        digits += 1
+        i += 1
+    }
+    if digits > 0 {
+        spec.width = width
+    }
+    if i < size {
+        var c int = byteAt(formatPart, i)
+        if c == 100 {
+            spec.format = formatDecimal
+        } else if c == 120 {
+            spec.format = formatHex
+        } else if c == 88 {
+            spec.format = formatHexUpper
+        } else if c == 115 {
+            spec.format = formatString
+        }
+    }
+    return spec
+}
+
+func literalPart(text own string) -> Part {
+    var none Box<Expr>
+    return Part{isCode: false, text: text, code: none, hasSpec: false, width: 0 - 1, format: formatAuto, padding: 32}
+}
+
+func lexText(text string) -> string {
+    unsafe {
+        return agn_parser_lex(text)
+    }
+}
+
+func parseTemplateString(p mut Parser, text string) -> Expr {
+    var litLine int = lineAt(p, 0 - 1)
+    var litColumn int = columnAt(p, 0 - 1)
+    var parts Vec<Part>
+    var n int = string.len(text)
+    var i int = 0
+    var literalStart int = 0
+    for i < n {
+        if byteAt(text, i) == 36 && i + 1 < n && byteAt(text, i + 1) == 40 {
+            if i > literalStart {
+                parts.push(literalPart(string.substr(text, literalStart, i - literalStart)))
+            }
+            i += 2
+            var exprStart int = i
+            var exprEnd int = i
+            var depth int = 1
+            for i < n {
+                var c int = byteAt(text, i)
+                if c == 40 {
+                    depth += 1
+                } else if c == 41 {
+                    depth -= 1
+                    if depth == 0 {
+                        exprEnd = i
+                        i += 1
+                        break
+                    }
+                }
+                i += 1
+            }
+            if depth != 0 {
+                failAt(mut p, litLine, litColumn, "'$" ++ "(' in this string is never closed with ')'")
+                return placeholder()
+            }
+            var exprText string = string.substr(text, exprStart, exprEnd - exprStart)
+            var spec Spec = parseFormatSpec(exprText)
+            var lexed string = lexText(spec.expr)
+            var reader Reader = Reader{text: lexed, pos: 1}
+            if byteAt(reader.text, 0) == 69 {
+                failAt(mut p, litLine, litColumn, "in '$" ++ "(" ++ exprText ++ ")': " ++ readText(mut reader))
+                return placeholder()
+            }
+            var sub Parser = newParser(own readTokens(mut reader))
+            var expr Expr = parseExpression(mut sub)
+            if !sub.failed && cur(sub) != tkEof {
+                fail(mut sub, "unexpected text after the expression")
+            }
+            if sub.failed {
+                failAt(mut p, litLine, litColumn, "in '$" ++ "(" ++ exprText ++ ")': " ++ sub.errMessage)
+                return placeholder()
+            }
+            parts.push(Part{isCode: true, text: "", code: box(expr), hasSpec: spec.has, width: spec.width,
+                            format: spec.format, padding: spec.padding})
+            literalStart = i
+        } else {
+            i += 1
+        }
+    }
+    if literalStart < n {
+        parts.push(literalPart(string.substr(text, literalStart, n - literalStart)))
+    }
+    return Expr.Template(parts)
+}
+
+func parseIndexOrSlice(p mut Parser, object own Expr) -> Expr {
+    expect(mut p, tkLBracket)
+    var low Box<Expr>
+    if cur(p) != tkColon {
+        low = box(parseExpression(mut p))
+        if cur(p) != tkColon {
+            expect(mut p, tkRBracket)
+            return Expr.Index(box(object), low)
+        }
+    }
+    advance(mut p)
+    var high Box<Expr>
+    if cur(p) != tkRBracket {
+        high = box(parseExpression(mut p))
+    }
+    expect(mut p, tkRBracket)
+    return Expr.Slice(box(object), low, high)
+}
+
+func parsePostfix(p mut Parser, start own Expr) -> Expr {
+    var expr Expr = start
+    for cur(p) == tkDot || cur(p) == tkLBracket {
+        if cur(p) == tkLBracket {
+            expr = parseIndexOrSlice(mut p, own expr)
+            continue
+        }
+        advance(mut p)
+        if cur(p) != tkIdentifier {
+            fail(mut p, "expected member name after '.'")
+            return expr
+        }
+        var member string = textAt(p, 0)
+        advance(mut p)
+        if cur(p) != tkLeftParen {
+            expr = Expr.Field(box(expr), member)
+            continue
+        }
+        advance(mut p)
+        var receiver Box<Expr> = box(expr)
+        expr = Expr.MethodCall(receiver, member, parseArgList(mut p))
+    }
+    return expr
+}
+
+func parseStructLiteral(p mut Parser, name string) -> Expr {
+    expect(mut p, tkLeftBrace)
+    skipNewlines(mut p)
+    var fields Vec<FieldInit>
+    for cur(p) != tkRightBrace && !p.failed {
+        if cur(p) != tkIdentifier {
+            fail(mut p, "expected field name in struct literal")
+            break
+        }
+        var fieldName string = textAt(p, 0)
+        advance(mut p)
+        expect(mut p, tkColon)
+        fields.push(FieldInit{name: fieldName, value: parseExpression(mut p)})
+        if cur(p) == tkComma {
+            advance(mut p)
+        }
+        skipNewlines(mut p)
+    }
+    expect(mut p, tkRightBrace)
+    return parsePostfix(mut p, own Expr.StructLit(clone(name), fields))
+}
+
+func parsePrimary(p mut Parser) -> Expr {
+    var kind int = cur(p)
+    if kind == tkNumber {
+        var text string = textAt(p, 0)
+        advance(mut p)
+        return Expr.Number(text)
+    }
+    if kind == tkFloat {
+        var text string = textAt(p, 0)
+        advance(mut p)
+        return Expr.Float(text)
+    }
+    if kind == tkBool {
+        var value bool = same(textAt(p, 0), "1")
+        advance(mut p)
+        return Expr.Bool(value)
+    }
+    if kind == tkString {
+        var text string = textAt(p, 0)
+        advance(mut p)
+        if cur(p) == tkLBracket {
+            advance(mut p)
+            var index Expr = parseExpression(mut p)
+            expect(mut p, tkRBracket)
+            return Expr.StringIndex(box(Expr.Str(text)), box(index))
+        }
+        if string.contains(text, "$" ++ "(") {
+            return parseTemplateString(mut p, text)
+        }
+        return Expr.Str(text)
+    }
+    if kind == tkFunc {
+        advance(mut p)
+        expect(mut p, tkLeftParen)
+        var params Vec<Param> = parseParamList(mut p)
+        expect(mut p, tkRightParen)
+        var returnType string = parseOptionalReturnType(mut p)
+        skipNewlines(mut p)
+        expect(mut p, tkLeftBrace)
+        return Expr.Function(params, returnType, parseBlock(mut p))
+    }
+    if kind == tkIdentifier {
+        var name string = textAt(p, 0)
+        advance(mut p)
+
+        if cur(p) == tkLess && looksLikeGenericArgsHead(p) {
+            name = name ++ parseGenericArgsString(mut p)
+        }
+
+        if cur(p) == tkDot {
+            advance(mut p)
+            if cur(p) != tkIdentifier {
+                fail(mut p, "expected member name after '.'")
+                return placeholder()
+            }
+            var member string = textAt(p, 0)
+            advance(mut p)
+
+            var generic bool = cur(p) == tkLess && looksLikeGenericArgsHead(p)
+            if generic || (cur(p) == tkLeftBrace && !p.noStruct) {
+                var qualified string = name ++ "." ++ member
+                if generic {
+                    qualified = qualified ++ parseGenericArgsString(mut p)
+                }
+                return parseStructLiteral(mut p, qualified)
+            }
+
+            if cur(p) == tkLeftParen {
+                advance(mut p)
+                var args Vec<Expr> = parseArgList(mut p)
+                return parsePostfix(mut p, own Expr.ModuleCall(name, member, args))
+            }
+            return parsePostfix(mut p, own Expr.Field(box(Expr.Ident(name)), member))
+        }
+
+        if cur(p) == tkLeftParen {
+            advance(mut p)
+            var args Vec<Expr> = parseArgList(mut p)
+            return parsePostfix(mut p, own Expr.Call(name, args))
+        }
+
+        if cur(p) == tkLBracket {
+            return parsePostfix(mut p, own Expr.Ident(name))
+        }
+
+        if cur(p) == tkLeftBrace && !p.noStruct {
+            return parseStructLiteral(mut p, name)
+        }
+
+        return Expr.Ident(name)
+    }
+    if kind == tkLeftParen {
+        advance(mut p)
+        skipNewlines(mut p)
+        var saved bool = p.noStruct
+        p.noStruct = false
+        var expr Expr = parseExpression(mut p)
+        p.noStruct = saved
+        skipNewlines(mut p)
+        expect(mut p, tkRightParen)
+        return parsePostfix(mut p, own expr)
+    }
+    if kind == tkLBracket {
+        advance(mut p)
+        skipNewlines(mut p)
+        var saved bool = p.noStruct
+        p.noStruct = false
+        var elements Vec<Expr>
+        for cur(p) != tkRBracket && !p.failed {
+            elements.push(parseExpression(mut p))
+            skipNewlines(mut p)
+            if cur(p) != tkComma {
+                break
+            }
+            advance(mut p)
+            skipNewlines(mut p)
+        }
+        expect(mut p, tkRBracket)
+        p.noStruct = saved
+        return parsePostfix(mut p, own Expr.Array(elements))
+    }
+    if kind == tkSemicolon {
+        fail(mut p, "';' is not used, end a statement with a new line")
+        return placeholder()
+    }
+    if kind == tkColon {
+        fail(mut p, "unexpected ':' (to declare a variable write 'var name = value')")
+        return placeholder()
+    }
+    fail(mut p, "expected an expression, found " ++ kindName(kind))
+    return placeholder()
+}
+
+func wInt(value int) -> string {
+    return "$(value) "
+}
+
+func wBool(value bool) -> string {
+    if value {
+        return "1 "
+    }
+    return "0 "
+}
+
+func wText(text string) -> string {
+    return "$(string.len(text)):" ++ text
+}
+
+func join(pieces Vec<string>, low int, high int) -> string {
+    if high - low == 0 {
+        return ""
+    }
+    if high - low == 1 {
+        return clone(pieces[low])
+    }
+    var middle int = (low + high) / 2
+    return join(pieces, low, middle) ++ join(pieces, middle, high)
+}
+
+func wList(pieces Vec<string>) -> string {
+    return wInt(pieces.len) ++ join(pieces, 0, pieces.len)
+}
+
+func wTexts(items Vec<string>) -> string {
+    var pieces Vec<string>
+    var i int = 0
+    for i < items.len {
+        pieces.push(wText(items[i]))
+        i += 1
+    }
+    return wList(pieces)
+}
+
+func wParam(param Param) -> string {
+    return wText(param.name) ++ wText(param.type) ++ wBool(param.isComptime) ++ wInt(param.line) ++
+           wInt(param.column) ++ wInt(param.mode)
+}
+
+func wParams(params Vec<Param>) -> string {
+    var pieces Vec<string>
+    var i int = 0
+    for i < params.len {
+        pieces.push(wParam(params[i]))
+        i += 1
+    }
+    return wList(pieces)
+}
+
+func wExprs(items Vec<Expr>) -> string {
+    var pieces Vec<string>
+    var i int = 0
+    for i < items.len {
+        pieces.push(wExpr(items[i]))
+        i += 1
+    }
+    return wList(pieces)
+}
+
+func wOptional(value Box<Expr>) -> string {
+    if value.isEmpty {
+        return "0 "
+    }
+    return "1 " ++ wExpr(value.value)
+}
+
+func wPart(part Part) -> string {
+    if !part.isCode {
+        return "0 " ++ wText(part.text)
+    }
+    var out string = "1 " ++ wExpr(part.code.value)
+    if !part.hasSpec {
+        return out ++ "0 "
+    }
+    out = out ++ "1 "
+    if part.width < 0 {
+        out = out ++ "0 "
+    } else {
+        out = out ++ "1 " ++ wInt(part.width)
+    }
+    return out ++ wInt(part.format) ++ wInt(part.padding)
+}
+
+func wExpr(e Expr) -> string {
+    match e {
+        Expr.Number(text) {
+            return "0 " ++ wText(text)
+        }
+        Expr.Float(text) {
+            return "1 " ++ wText(text)
+        }
+        Expr.Bool(value) {
+            return "2 " ++ wBool(value)
+        }
+        Expr.Str(text) {
+            return "3 " ++ wText(text)
+        }
+        Expr.Template(parts) {
+            var pieces Vec<string>
+            var i int = 0
+            for i < parts.len {
+                pieces.push(wPart(parts[i]))
+                i += 1
+            }
+            return "4 " ++ wList(pieces)
+        }
+        Expr.Ident(name) {
+            return "5 " ++ wText(name)
+        }
+        Expr.Binary(op, left, right) {
+            return "6 " ++ wInt(op) ++ wExpr(left.value) ++ wExpr(right.value)
+        }
+        Expr.Unary(op, operand) {
+            return "7 " ++ wInt(op) ++ wExpr(operand.value)
+        }
+        Expr.Call(name, args) {
+            return "8 " ++ wText(name) ++ wExprs(args)
+        }
+        Expr.ModuleCall(object, member, args) {
+            return "9 " ++ wText(object) ++ wText(member) ++ wExprs(args) ++ "0 "
+        }
+        Expr.MethodCall(receiver, member, args) {
+            return "9 " ++ wText("") ++ wText(member) ++ wExprs(args) ++ "1 " ++ wExpr(receiver.value)
+        }
+        Expr.Index(object, index) {
+            return "10 " ++ wExpr(object.value) ++ wExpr(index.value)
+        }
+        Expr.StringIndex(text, index) {
+            return "11 " ++ wExpr(text.value) ++ wExpr(index.value)
+        }
+        Expr.AddressOf(operand) {
+            return "12 " ++ wExpr(operand.value)
+        }
+        Expr.Deref(operand) {
+            return "13 " ++ wExpr(operand.value)
+        }
+        Expr.Field(object, field) {
+            return "14 " ++ wExpr(object.value) ++ wText(field)
+        }
+        Expr.Function(params, returnType, body) {
+            return "15 " ++ wParams(params) ++ wText(returnType) ++ wStmts(body)
+        }
+        Expr.StructLit(name, fields) {
+            var pieces Vec<string>
+            var i int = 0
+            for i < fields.len {
+                pieces.push(wText(fields[i].name) ++ wExpr(fields[i].value))
+                i += 1
+            }
+            return "16 " ++ wText(name) ++ wList(pieces)
+        }
+        Expr.Cast(operand, type) {
+            return "17 " ++ wExpr(operand.value) ++ wText(type)
+        }
+        Expr.Slice(object, low, high) {
+            return "18 " ++ wExpr(object.value) ++ wOptional(low) ++ wOptional(high)
+        }
+        Expr.ArgMode(mode, operand) {
+            return "19 " ++ wInt(mode) ++ wExpr(operand.value)
+        }
+        Expr.Array(elements) {
+            return "20 " ++ wExprs(elements)
+        }
+    }
+}
+
+func wConst(decl ConstDecl) -> string {
+    return wText(decl.name) ++ wText(decl.type) ++ wExpr(decl.value) ++ wBool(decl.exported) ++
+           wInt(decl.line) ++ wInt(decl.column)
+}
+
+func wStmts(stmts Vec<Stmt>) -> string {
+    var pieces Vec<string>
+    var i int = 0
+    for i < stmts.len {
+        pieces.push(wStmt(stmts[i]))
+        i += 1
+    }
+    return wList(pieces)
+}
+
+func wOptionalBlock(present bool, body Vec<Stmt>) -> string {
+    if !present {
+        return "0 "
+    }
+    return "1 " ++ wStmts(body)
+}
+
+func wNode(node Node) -> string {
+    match node {
+        Node.VarDecl(name, type, value) {
+            return "0 " ++ wText(name) ++ wText(type) ++ wOptional(value)
+        }
+        Node.Assign(name, value) {
+            return "1 " ++ wText(name) ++ wExpr(value)
+        }
+        Node.ArrayAssign(object, index, value, compound) {
+            return "2 " ++ wExpr(object) ++ wExpr(index) ++ wExpr(value) ++ wBool(compound)
+        }
+        Node.PointerAssign(target, value) {
+            return "3 " ++ wExpr(target) ++ wExpr(value)
+        }
+        Node.FieldAssign(object, field, value) {
+            return "4 " ++ wExpr(object) ++ wText(field) ++ wExpr(value)
+        }
+        Node.If(condition, thenBody, hasElse, elseBody) {
+            return "5 " ++ wExpr(condition) ++ wStmts(thenBody) ++ wOptionalBlock(hasElse, elseBody)
+        }
+        Node.For(condition, body) {
+            return "6 " ++ wOptional(condition) ++ wStmts(body)
+        }
+        Node.Return(value) {
+            return "7 " ++ wOptional(value)
+        }
+        Node.Expression(expr) {
+            return "8 " ++ wExpr(expr)
+        }
+        Node.Comptime(body) {
+            return "9 " ++ wStmts(body)
+        }
+        Node.Break {
+            return "10 "
+        }
+        Node.Continue {
+            return "11 "
+        }
+        Node.Const(decl) {
+            return "12 " ++ wConst(decl)
+        }
+        Node.Match(subject, arms, hasElse, elseBody, takes) {
+            var pieces Vec<string>
+            var i int = 0
+            for i < arms.len {
+                pieces.push(wExprs(arms[i].patterns) ++ wStmts(arms[i].body) ++ wInt(arms[i].line) ++
+                            wInt(arms[i].column))
+                i += 1
+            }
+            return "13 " ++ wExpr(subject) ++ wList(pieces) ++ wOptionalBlock(hasElse, elseBody) ++ wBool(takes)
+        }
+        Node.Unsafe(body) {
+            return "14 " ++ wStmts(body)
+        }
+    }
+}
+
+func wStmt(stmt Stmt) -> string {
+    return wInt(stmt.line) ++ wInt(stmt.column) ++ wNode(stmt.node)
+}
+
+func wFunction(f Function) -> string {
+    var receiver string = "0 "
+    if f.hasReceiver {
+        receiver = "1 " ++ wParam(f.receiver)
+    }
+    return wText(f.name) ++ receiver ++ wParams(f.params) ++ wText(f.returnType) ++ wStmts(f.body) ++
+           wBool(f.exported) ++ wBool(f.unsafe) ++ wBool(f.extern) ++ wInt(f.line) ++ wInt(f.column)
+}
+
+func wStruct(decl StructDecl) -> string {
+    return wText(decl.name) ++ wTexts(decl.typeParams) ++ wParams(decl.fields) ++ wInt(decl.line) ++
+           wInt(decl.column) ++ wBool(decl.isEnum) ++ wBool(decl.exported)
+}
+
+func wEnum(decl EnumDecl) -> string {
+    var sizes Vec<string>
+    var i int = 0
+    for i < decl.payloadSizes.len {
+        sizes.push(wInt(decl.payloadSizes[i]))
+        i += 1
+    }
+    return wText(decl.name) ++ wTexts(decl.variants) ++ wList(sizes) ++ wBool(decl.hasData) ++
+           wBool(decl.exported) ++ wInt(decl.line) ++ wInt(decl.column)
+}
+
+func wProgram(program Program) -> string {
+    var imports Vec<string>
+    var i int = 0
+    for i < program.imports.len {
+        var alias string = "0 "
+        if program.imports[i].hasAlias {
+            alias = "1 " ++ wText(program.imports[i].alias)
+        }
+        imports.push(wText(program.imports[i].path) ++ alias)
+        i += 1
+    }
+    var functions Vec<string>
+    i = 0
+    for i < program.functions.len {
+        functions.push(wFunction(program.functions[i]))
+        i += 1
+    }
+    var structs Vec<string>
+    i = 0
+    for i < program.structs.len {
+        structs.push(wStruct(program.structs[i]))
+        i += 1
+    }
+    var enums Vec<string>
+    i = 0
+    for i < program.enums.len {
+        enums.push(wEnum(program.enums[i]))
+        i += 1
+    }
+    var consts Vec<string>
+    i = 0
+    for i < program.consts.len {
+        consts.push(wConst(program.consts[i]))
+        i += 1
+    }
+    return wText(program.packageName) ++ wList(imports) ++ wList(functions) ++ wList(structs) ++ wList(enums) ++
+           wList(consts)
+}
+
+pub fn ParseTokens(tokens string) -> string {
+    var reader Reader = Reader{text: clone(tokens), pos: 0}
+    var p Parser = newParser(own readTokens(mut reader))
+    var program Program = parseProgram(mut p)
+    if p.failed {
+        return "E" ++ wInt(p.errLine) ++ wInt(p.errColumn) ++ wText(p.errMessage)
+    }
+    return "T" ++ wProgram(program)
+}
