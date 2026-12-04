@@ -662,6 +662,23 @@ struct GccBackend::Impl {
         return TypedValue{loadFrom(address.value, gccType(type)), type};
     }
 
+    TypedValue genLogical(ast::BinaryExpr& expr) {
+        bool isAnd = expr.op == ast::BinaryOp::And;
+        auto* result = gcc_jit_function_new_local(curFn, loc, boolTy, ("logic" + std::to_string(tempCounter++)).c_str());
+        auto* left = toCond(genExpr(*expr.left));
+        gcc_jit_block_add_assignment(curBlock, loc, result, left);
+        auto* rightBB = gcc_jit_function_new_block(curFn, isAnd ? "and_rhs" : "or_rhs");
+        auto* doneBB = gcc_jit_function_new_block(curFn, isAnd ? "and_done" : "or_done");
+        if (isAnd) endWithConditional(gcc_jit_lvalue_as_rvalue(result), rightBB, doneBB);
+        else endWithConditional(gcc_jit_lvalue_as_rvalue(result), doneBB, rightBB);
+        switchBlock(rightBB);
+        auto* right = toCond(genExpr(*expr.right));
+        gcc_jit_block_add_assignment(curBlock, loc, result, right);
+        endWithJump(doneBB);
+        switchBlock(doneBB);
+        return TypedValue{gcc_jit_lvalue_as_rvalue(result), Type{TypeKind::Bool}};
+    }
+
     TypedValue genTemp(ast::TempExpr& expr) {
         auto value = genExpr(*expr.operand);
         if (!needsDrop(value.type)) return value;
@@ -1661,6 +1678,7 @@ struct GccBackend::Impl {
                 auto r = genExpr(*n->right);
                 return genConcatValues(l.value, r.value);
             }
+            if (n->op == ast::BinaryOp::And || n->op == ast::BinaryOp::Or) return genLogical(*n);
             auto l = genExpr(*n->left);
             auto r = genExpr(*n->right);
             if (l.type.kind == TypeKind::String && r.type.kind == TypeKind::String) {
@@ -1710,14 +1728,6 @@ struct GccBackend::Impl {
                 case ast::BinaryOp::LessEqual: return cmp(GCC_JIT_COMPARISON_LE);
                 case ast::BinaryOp::Greater: return cmp(GCC_JIT_COMPARISON_GT);
                 case ast::BinaryOp::GreaterEqual: return cmp(GCC_JIT_COMPARISON_GE);
-                case ast::BinaryOp::And:
-                    return TypedValue{materialize(gcc_jit_context_new_binary_op(ctxt, loc, GCC_JIT_BINARY_OP_LOGICAL_AND, boolTy,
-                                                                                  toCond(l), toCond(r)), boolTy),
-                                       Type{TypeKind::Bool}};
-                case ast::BinaryOp::Or:
-                    return TypedValue{materialize(gcc_jit_context_new_binary_op(ctxt, loc, GCC_JIT_BINARY_OP_LOGICAL_OR, boolTy,
-                                                                                  toCond(l), toCond(r)), boolTy),
-                                       Type{TypeKind::Bool}};
                 default:
                     return TypedValue{lv, resultType};
             }

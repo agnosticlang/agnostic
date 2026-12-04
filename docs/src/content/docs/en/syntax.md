@@ -121,6 +121,8 @@ var result int = sum(
 
 Arithmetic: `+`, `-`, `*`, `/`, `%`. Comparison: `==`, `!=`, `<`, `<=`, `>`, `>=`. Logical: `&&`, `||`, `!`. Bitwise: `&`, `|`, `^`, `<<`, `>>`. Cast: `as` (see [Casts](/en/types/#casts)). String concatenation: `++`.
 
+`&&` and `||` evaluate the right operand only when the left one does not decide the result, so `v.len > 0 && v[0] > 0` does not read `v[0]` of an empty `Vec`.
+
 `==` and `!=` work on numbers, `bool`, strings, enums, and pointers. `<`, `<=`, `>`, and `>=` work on numbers and strings. Strings are compared byte by byte. Structs, arrays, boxes, and function values cannot be compared.
 
 Integer division or remainder by zero stops the program with `fatal error: division by zero`, and dividing the smallest signed value by `-1` with `fatal error: integer overflow in division`. A constant zero divisor is a compile error.

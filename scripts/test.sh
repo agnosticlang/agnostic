@@ -360,6 +360,11 @@ for backend in llvm gcc; do
 done
 expect_windows_run map "scripts/testdata/map_test.agn" "$map_output"
 
+logic_output="$(printf 'false\ntrue\nfalse\ntrue\n2\n27000')"
+for backend in llvm gcc; do
+    expect_limited_run logic "scripts/testdata/logic_test.agn" "$logic_output" "$backend" 8192
+done
+
 layout_output="$(printf '40\n\nabcde 10 c7 d\n(xy (many -))\n4\npqrstu\n5\n250000')"
 for backend in llvm gcc; do
     expect_limited_run enum_layout "scripts/testdata/enum_layout_test.agn" "$layout_output" "$backend" 8192

@@ -720,6 +720,25 @@ struct Codegen::Impl {
         return TypedValue{builder.CreateLoad(llvmType(type), address.value), type};
     }
 
+    TypedValue genLogical(ast::BinaryExpr& expr) {
+        bool isAnd = expr.op == ast::BinaryOp::And;
+        llvm::Value* left = toCond(genExpr(*expr.left));
+        auto* leftEnd = builder.GetInsertBlock();
+        auto* rightBB = llvm::BasicBlock::Create(ctx, isAnd ? "and_rhs" : "or_rhs", curFn);
+        auto* doneBB = llvm::BasicBlock::Create(ctx, isAnd ? "and_done" : "or_done", curFn);
+        if (isAnd) builder.CreateCondBr(left, rightBB, doneBB);
+        else builder.CreateCondBr(left, doneBB, rightBB);
+        builder.SetInsertPoint(rightBB);
+        llvm::Value* right = toCond(genExpr(*expr.right));
+        auto* rightEnd = builder.GetInsertBlock();
+        builder.CreateBr(doneBB);
+        builder.SetInsertPoint(doneBB);
+        auto* result = builder.CreatePHI(i1Ty, 2);
+        result->addIncoming(llvm::ConstantInt::get(i1Ty, isAnd ? 0 : 1), leftEnd);
+        result->addIncoming(right, rightEnd);
+        return TypedValue{result, Type{TypeKind::Bool}};
+    }
+
     TypedValue genTemp(ast::TempExpr& expr) {
         auto value = genExpr(*expr.operand);
         if (!needsDrop(value.type)) return value;
@@ -1448,6 +1467,7 @@ struct Codegen::Impl {
                 auto r = genExpr(*n->right);
                 return genConcat(l.value, r.value);
             }
+            if (n->op == ast::BinaryOp::And || n->op == ast::BinaryOp::Or) return genLogical(*n);
             auto l = genExpr(*n->left);
             auto r = genExpr(*n->right);
 
@@ -1530,10 +1550,6 @@ struct Codegen::Impl {
                 case ast::BinaryOp::GreaterEqual:
                     return TypedValue{bothUnsigned ? builder.CreateICmpUGE(lv, rv) : builder.CreateICmpSGE(lv, rv),
                                        Type{TypeKind::Bool}};
-                case ast::BinaryOp::And:
-                    return TypedValue{builder.CreateAnd(toCond(l), toCond(r)), Type{TypeKind::Bool}};
-                case ast::BinaryOp::Or:
-                    return TypedValue{builder.CreateOr(toCond(l), toCond(r)), Type{TypeKind::Bool}};
                 default:
                     return TypedValue{lv, resultType};
             }

@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+func touch(count mut int, result bool) -> bool {
+    count += 1
+    return result
+}
+
+func label(n int) -> string {
+    if n % 3 == 0 {
+        return "fizz" ++ "!"
+    }
+    return "plain" ++ "."
+}
+
+func main() {
+    var items Vec<int>
+    var table Map<string, int>
+    stdio.PrintlnBool(items.len > 0 && items[0] > 0)
+    stdio.PrintlnBool(items.len == 0 || items[0] > 0)
+    stdio.PrintlnBool(table.has("k") && table["k"] > 0)
+
+    var calls int = 0
+    var a bool = false && touch(mut calls, true)
+    var b bool = true || touch(mut calls, true)
+    var c bool = true && touch(mut calls, false)
+    var d bool = false || touch(mut calls, true)
+    stdio.PrintlnBool(a || b && !c && d)
+    stdio.Println(calls)
+
+    var hits int = 0
+    var i int = 0
+    for i < 30000 {
+        if i % 2 == 0 && label(i) == "fizz!" {
+            hits += 1
+        }
+        if i % 5 == 0 || label(i) == "plain." {
+            hits += 1
+        }
+        i += 1
+    }
+    stdio.Println(hits)
+}
