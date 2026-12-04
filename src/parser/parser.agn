@@ -1,6 +1,7 @@
 package main
 
 import "string"
+import "tree"
 
 const tkPackage = 0
 const tkImport = 1
@@ -106,144 +107,6 @@ struct Parser {
     errLine int
     errColumn int
     errMessage string
-}
-
-struct Param {
-    name string
-    type string
-    isComptime bool
-    line int
-    column int
-    mode int
-}
-
-struct Part {
-    isCode bool
-    text string
-    code Box<Expr>
-    hasSpec bool
-    width int
-    format int
-    padding int
-}
-
-struct FieldInit {
-    name string
-    value Expr
-}
-
-enum Expr {
-    Number(string),
-    Float(string),
-    Bool(bool),
-    Str(string),
-    Template(Vec<Part>),
-    Ident(string),
-    Binary(int, Box<Expr>, Box<Expr>),
-    Unary(int, Box<Expr>),
-    Call(string, Vec<Expr>),
-    ModuleCall(string, string, Vec<Expr>),
-    MethodCall(Box<Expr>, string, Vec<Expr>),
-    Index(Box<Expr>, Box<Expr>),
-    StringIndex(Box<Expr>, Box<Expr>),
-    AddressOf(Box<Expr>),
-    Deref(Box<Expr>),
-    Field(Box<Expr>, string),
-    Function(Vec<Param>, string, Vec<Stmt>),
-    StructLit(string, Vec<FieldInit>),
-    Cast(Box<Expr>, string),
-    Slice(Box<Expr>, Box<Expr>, Box<Expr>),
-    ArgMode(int, Box<Expr>),
-    Array(Vec<Expr>),
-}
-
-struct ConstDecl {
-    name string
-    type string
-    value Expr
-    exported bool
-    line int
-    column int
-}
-
-struct Arm {
-    patterns Vec<Expr>
-    body Vec<Stmt>
-    line int
-    column int
-}
-
-enum Node {
-    VarDecl(string, string, Box<Expr>),
-    Assign(string, Expr),
-    ArrayAssign(Expr, Expr, Expr, bool),
-    PointerAssign(Expr, Expr),
-    FieldAssign(Expr, string, Expr),
-    If(Expr, Vec<Stmt>, bool, Vec<Stmt>),
-    For(Box<Expr>, Vec<Stmt>),
-    Return(Box<Expr>),
-    Expression(Expr),
-    Comptime(Vec<Stmt>),
-    Break,
-    Continue,
-    Const(ConstDecl),
-    Match(Expr, Vec<Arm>, bool, Vec<Stmt>, bool),
-    Unsafe(Vec<Stmt>),
-}
-
-struct Stmt {
-    node Node
-    line int
-    column int
-}
-
-struct Function {
-    name string
-    hasReceiver bool
-    receiver Param
-    params Vec<Param>
-    returnType string
-    body Vec<Stmt>
-    exported bool
-    unsafe bool
-    extern bool
-    line int
-    column int
-}
-
-struct StructDecl {
-    name string
-    typeParams Vec<string>
-    fields Vec<Param>
-    line int
-    column int
-    isEnum bool
-    exported bool
-}
-
-struct EnumDecl {
-    name string
-    variants Vec<string>
-    payloadSizes Vec<int>
-    hasData bool
-    exported bool
-    line int
-    column int
-}
-
-struct Import {
-    path string
-    hasAlias bool
-    alias string
-}
-
-struct Program {
-    packageName string
-    imports Vec<Import>
-    functions Vec<Function>
-    structs Vec<StructDecl>
-    enums Vec<EnumDecl>
-    consts Vec<ConstDecl>
 }
 
 func byteAt(text string, at int) -> int {
@@ -426,50 +289,15 @@ func kindName(kind int) -> string {
     return "?"
 }
 
-struct Reader {
-    text string
-    pos int
-}
-
-func readInt(r mut Reader) -> int {
-    var negative bool = false
-    if byteAt(r.text, r.pos) == 45 {
-        negative = true
-        r.pos += 1
-    }
-    var value int = 0
-    for isDigit(byteAt(r.text, r.pos)) {
-        value = value * 10 + byteAt(r.text, r.pos) - 48
-        r.pos += 1
-    }
-    r.pos += 1
-    if negative {
-        return 0 - value
-    }
-    return value
-}
-
-func readText(r mut Reader) -> string {
-    var length int = 0
-    for isDigit(byteAt(r.text, r.pos)) {
-        length = length * 10 + byteAt(r.text, r.pos) - 48
-        r.pos += 1
-    }
-    r.pos += 1
-    var text string = string.substr(r.text, r.pos, length)
-    r.pos += length
-    return text
-}
-
-func readTokens(r mut Reader) -> Vec<Tok> {
+func readTokens(r mut tree.Reader) -> Vec<Tok> {
     var toks Vec<Tok>
-    var count int = readInt(mut r)
+    var count int = tree.ReadInt(mut r)
     var i int = 0
     for i < count {
-        var kind int = readInt(mut r)
-        var line int = readInt(mut r)
-        var column int = readInt(mut r)
-        toks.push(Tok{kind: kind, line: line, column: column, text: readText(mut r)})
+        var kind int = tree.ReadInt(mut r)
+        var line int = tree.ReadInt(mut r)
+        var column int = tree.ReadInt(mut r)
+        toks.push(Tok{kind: kind, line: line, column: column, text: tree.ReadText(mut r)})
         i += 1
     }
     return toks
@@ -563,20 +391,12 @@ func expect(p mut Parser, kind int) {
     advance(mut p)
 }
 
-func placeholder() -> Expr {
-    return Expr.Bool(false)
-}
-
-func take(b mut Box<Expr>) -> Expr {
-    return replace(mut b.value, placeholder())
-}
-
 func startsConstDecl(p Parser, offset int) -> bool {
     return isWord(p, offset, "const") && kindAt(p, offset + 1) == tkIdentifier
 }
 
-func parseProgram(p mut Parser) -> Program {
-    var program Program
+func parseProgram(p mut Parser) -> tree.Program {
+    var program tree.Program
     skipNewlines(mut p)
     expect(mut p, tkPackage)
     if cur(p) != tkIdentifier {
@@ -593,7 +413,7 @@ func parseProgram(p mut Parser) -> Program {
             fail(mut p, "expected import path string")
             return program
         }
-        program.imports.push(Import{path: textAt(p, 0), hasAlias: false, alias: ""})
+        program.imports.push(tree.Import{path: textAt(p, 0), hasAlias: false, alias: "", module: ""})
         advance(mut p)
         if cur(p) == tkAs {
             advance(mut p)
@@ -622,7 +442,7 @@ func parseProgram(p mut Parser) -> Program {
             program.structs.push(parseStructDecl(mut p))
             program.structs[program.structs.len - 1].exported = isPublicType
         } else if isWord(p, 0, "enum") && kindAt(p, 1) == tkIdentifier {
-            var decl EnumDecl = parseEnumDecl(mut p, mut program.structs)
+            var decl tree.EnumDecl = parseEnumDecl(mut p, mut program.structs)
             if p.failed {
                 return program
             }
@@ -636,7 +456,7 @@ func parseProgram(p mut Parser) -> Program {
             skipNewlines(mut p)
         } else if isWord(p, 0, "pub") && startsConstDecl(p, 1) {
             advance(mut p)
-            var decl ConstDecl = parseConstDecl(mut p)
+            var decl tree.ConstDecl = parseConstDecl(mut p)
             decl.exported = true
             program.consts.push(decl)
             skipNewlines(mut p)
@@ -647,7 +467,7 @@ func parseProgram(p mut Parser) -> Program {
     return program
 }
 
-func parseConstDecl(p mut Parser) -> ConstDecl {
+func parseConstDecl(p mut Parser) -> tree.ConstDecl {
     advance(mut p)
     var name string = textAt(p, 0)
     var line int = lineAt(p, 0)
@@ -656,8 +476,9 @@ func parseConstDecl(p mut Parser) -> ConstDecl {
     advance(mut p)
     var type string = tryParseType(mut p)
     expect(mut p, tkAssign)
-    var value Expr = parseExpression(mut p)
-    return ConstDecl{name: name, type: type, value: value, exported: exported, line: line, column: column}
+    var value tree.Expr = parseExpression(mut p)
+    return tree.ConstDecl{name: name, type: type, value: value, exported: exported, line: line, column: column,
+                          file: ""}
 }
 
 func tryParseType(p mut Parser) -> string {
@@ -818,8 +639,8 @@ func parseFunctionTypeString(p mut Parser) -> string {
     return "func(" ++ params ++ ")->" ++ ret
 }
 
-func parseParamList(p mut Parser) -> Vec<Param> {
-    var params Vec<Param>
+func parseParamList(p mut Parser) -> Vec<tree.Param> {
+    var params Vec<tree.Param>
     skipNewlines(mut p)
     for cur(p) != tkRightParen && !p.failed {
         var isComptime bool = false
@@ -844,7 +665,7 @@ func parseParamList(p mut Parser) -> Vec<Param> {
             fail(mut p, "expected parameter type")
             return params
         }
-        params.push(Param{name: name, type: type, isComptime: isComptime, line: line, column: column, mode: mode})
+        params.push(tree.Param{name: name, type: type, isComptime: isComptime, line: line, column: column, mode: mode})
         if cur(p) == tkComma {
             advance(mut p)
         }
@@ -869,10 +690,10 @@ func parseParamMode(p mut Parser) -> int {
     return modeRead
 }
 
-func parseArgList(p mut Parser) -> Vec<Expr> {
+func parseArgList(p mut Parser) -> Vec<tree.Expr> {
     var saved bool = p.noStruct
     p.noStruct = false
-    var args Vec<Expr>
+    var args Vec<tree.Expr>
     skipNewlines(mut p)
     for cur(p) != tkRightParen && !p.failed {
         var isMut bool = isWord(p, 0, "mut")
@@ -882,7 +703,7 @@ func parseArgList(p mut Parser) -> Vec<Expr> {
             if isMut {
                 mode = modeMut
             }
-            args.push(Expr.ArgMode(mode, box(parseExpression(mut p))))
+            args.push(tree.Expr.ArgMode(mode, box(parseExpression(mut p))))
         } else {
             args.push(parseExpression(mut p))
         }
@@ -904,11 +725,11 @@ func parseOptionalReturnType(p mut Parser) -> string {
     return tryParseType(mut p)
 }
 
-func parseBlock(p mut Parser) -> Vec<Stmt> {
+func parseBlock(p mut Parser) -> Vec<tree.Stmt> {
     var openLine int = lineAt(p, 0 - 1)
     var openColumn int = columnAt(p, 0 - 1)
     skipNewlines(mut p)
-    var stmts Vec<Stmt>
+    var stmts Vec<tree.Stmt>
     for cur(p) != tkRightBrace && !p.failed {
         if cur(p) == tkEof {
             failAt(mut p, openLine, openColumn, "this block is never closed with '}'")
@@ -922,12 +743,8 @@ func parseBlock(p mut Parser) -> Vec<Stmt> {
     return stmts
 }
 
-func emptyParam() -> Param {
-    return Param{name: "", type: "", isComptime: false, line: 0, column: 0, mode: modeRead}
-}
-
-func parseFunction(p mut Parser) -> Function {
-    var function Function
+func parseFunction(p mut Parser) -> tree.Function {
+    var function tree.Function
     var isPub bool = false
     if isWord(p, 0, "pub") {
         advance(mut p)
@@ -940,7 +757,7 @@ func parseFunction(p mut Parser) -> Function {
     }
     expect(mut p, tkFunc)
 
-    function.receiver = emptyParam()
+    function.receiver = tree.EmptyParam()
     if cur(p) == tkLeftParen {
         advance(mut p)
         if cur(p) != tkIdentifier {
@@ -959,7 +776,7 @@ func parseFunction(p mut Parser) -> Function {
         }
         expect(mut p, tkRightParen)
         function.hasReceiver = true
-        function.receiver = Param{name: recvName, type: recvType, isComptime: false, line: recvLine,
+        function.receiver = tree.Param{name: recvName, type: recvType, isComptime: false, line: recvLine,
                                   column: recvColumn, mode: recvMode}
     }
 
@@ -1000,8 +817,8 @@ func parseFunction(p mut Parser) -> Function {
     return function
 }
 
-func parseStructDecl(p mut Parser) -> StructDecl {
-    var decl StructDecl
+func parseStructDecl(p mut Parser) -> tree.StructDecl {
+    var decl tree.StructDecl
     expect(mut p, tkStruct)
     if cur(p) != tkIdentifier {
         fail(mut p, "expected struct name")
@@ -1049,7 +866,7 @@ func parseStructDecl(p mut Parser) -> StructDecl {
             fail(mut p, "expected field type")
             return decl
         }
-        decl.fields.push(Param{name: name, type: type, isComptime: false, line: line, column: column, mode: modeRead})
+        decl.fields.push(tree.Param{name: name, type: type, isComptime: false, line: line, column: column, mode: modeRead})
         if cur(p) == tkComma {
             advance(mut p)
         }
@@ -1060,8 +877,8 @@ func parseStructDecl(p mut Parser) -> StructDecl {
     return decl
 }
 
-func parseEnumDecl(p mut Parser, dataTypes mut Vec<StructDecl>) -> EnumDecl {
-    var decl EnumDecl
+func parseEnumDecl(p mut Parser, dataTypes mut Vec<tree.StructDecl>) -> tree.EnumDecl {
+    var decl tree.EnumDecl
     advance(mut p)
     decl.name = textAt(p, 0)
     decl.line = lineAt(p, 0)
@@ -1074,8 +891,8 @@ func parseEnumDecl(p mut Parser, dataTypes mut Vec<StructDecl>) -> EnumDecl {
     skipNewlines(mut p)
     expect(mut p, tkLeftBrace)
     skipNewlines(mut p)
-    var payload Vec<Param>
-    payload.push(Param{name: "tag", type: "i64", isComptime: false, line: decl.line, column: decl.column, mode: modeRead})
+    var payload Vec<tree.Param>
+    payload.push(tree.Param{name: "tag", type: "i64", isComptime: false, line: decl.line, column: decl.column, mode: modeRead})
     for cur(p) != tkRightBrace && !p.failed {
         if cur(p) != tkIdentifier {
             fail(mut p, "expected enum variant name")
@@ -1096,7 +913,7 @@ func parseEnumDecl(p mut Parser, dataTypes mut Vec<StructDecl>) -> EnumDecl {
                     fail(mut p, "expected a type in the data of variant '" ++ variant ++ "'")
                     return decl
                 }
-                payload.push(Param{name: variant ++ "_$(count)", type: type, isComptime: false, line: line,
+                payload.push(tree.Param{name: variant ++ "_$(count)", type: type, isComptime: false, line: line,
                                    column: column, mode: modeRead})
                 count += 1
                 skipNewlines(mut p)
@@ -1123,19 +940,20 @@ func parseEnumDecl(p mut Parser, dataTypes mut Vec<StructDecl>) -> EnumDecl {
     skipNewlines(mut p)
     if decl.hasData {
         var typeParams Vec<string>
-        dataTypes.push(StructDecl{name: clone(decl.name), typeParams: typeParams, fields: payload, line: decl.line,
-                                  column: decl.column, isEnum: true, exported: false})
+        dataTypes.push(tree.StructDecl{name: clone(decl.name), typeParams: typeParams, fields: payload, line: decl.line,
+                                  column: decl.column, isEnum: true, exported: false, module: "",
+                                       file: ""})
     }
     return decl
 }
 
-func parseStatement(p mut Parser) -> Stmt {
+func parseStatement(p mut Parser) -> tree.Stmt {
     var line int = lineAt(p, 0)
     var column int = columnAt(p, 0)
-    return Stmt{node: parseStatementBody(mut p), line: line, column: column}
+    return tree.Stmt{node: parseStatementBody(mut p), line: line, column: column}
 }
 
-func parseStatementBody(p mut Parser) -> Node {
+func parseStatementBody(p mut Parser) -> tree.Node {
     var kind int = cur(p)
     if kind == tkVar {
         return parseVarDecl(mut p)
@@ -1153,19 +971,19 @@ func parseStatementBody(p mut Parser) -> Node {
         expect(mut p, tkComptime)
         skipNewlines(mut p)
         expect(mut p, tkLeftBrace)
-        return Node.Comptime(parseBlock(mut p))
+        return tree.Node.Comptime(parseBlock(mut p))
     }
     if kind == tkBreak {
         advance(mut p)
-        return Node.Break
+        return tree.Node.Break
     }
     if kind == tkContinue {
         advance(mut p)
-        return Node.Continue
+        return tree.Node.Continue
     }
     if kind == tkIdentifier {
         if startsConstDecl(p, 0) {
-            return Node.Const(parseConstDecl(mut p))
+            return tree.Node.Const(parseConstDecl(mut p))
         }
         if startsMatch(p) {
             return parseMatch(mut p)
@@ -1173,7 +991,7 @@ func parseStatementBody(p mut Parser) -> Node {
         if isWord(p, 0, "unsafe") && kindAt(p, 1) == tkLeftBrace {
             advance(mut p)
             advance(mut p)
-            return Node.Unsafe(parseBlock(mut p))
+            return tree.Node.Unsafe(parseBlock(mut p))
         }
     }
     return parseSimpleStatement(mut p)
@@ -1247,29 +1065,29 @@ func isCompound(p Parser) -> bool {
     return compoundOperator(p) >= 0
 }
 
-func canRepeat(target Expr) -> bool {
+func canRepeat(target tree.Expr) -> bool {
     match target {
-        Expr.Ident(name) {
+        tree.Expr.Ident(name) {
             return true
         }
-        Expr.Deref(operand) {
+        tree.Expr.Deref(operand) {
             return canRepeat(operand.value)
         }
-        Expr.Field(object, field) {
+        tree.Expr.Field(object, field) {
             return canRepeat(object.value)
         }
-        Expr.Index(object, index) {
+        tree.Expr.Index(object, index) {
             if !canRepeat(object.value) {
                 return false
             }
             match index.value {
-                Expr.Number(value) {
+                tree.Expr.Number(value) {
                     return true
                 }
-                Expr.Str(value) {
+                tree.Expr.Str(value) {
                     return true
                 }
-                Expr.Ident(name) {
+                tree.Expr.Ident(name) {
                     return true
                 }
                 else {
@@ -1283,10 +1101,10 @@ func canRepeat(target Expr) -> bool {
     }
 }
 
-func parseSimpleStatement(p mut Parser) -> Node {
+func parseSimpleStatement(p mut Parser) -> tree.Node {
     rejectIncrement(mut p)
     var start int = p.pos
-    var target Expr = parseExpression(mut p)
+    var target tree.Expr = parseExpression(mut p)
 
     var op int = compoundOperator(p)
     if op >= 0 {
@@ -1295,61 +1113,61 @@ func parseSimpleStatement(p mut Parser) -> Node {
         if !canRepeat(target) {
             failAt(mut p, opLine, opColumn, "the left side of a compound assignment must be a variable, a field, " ++
                    "or an element indexed by a variable, a number, or a string literal")
-            return Node.Expression(target)
+            return tree.Node.Expression(target)
         }
         advance(mut p)
         advance(mut p)
         skipNewlines(mut p)
-        var operand Expr = parseExpression(mut p)
+        var operand tree.Expr = parseExpression(mut p)
         if p.failed {
-            return Node.Expression(target)
+            return tree.Node.Expression(target)
         }
         var end int = p.pos
         p.pos = start
-        var previous Expr = parseExpression(mut p)
+        var previous tree.Expr = parseExpression(mut p)
         p.pos = end
-        var value Expr = Expr.Binary(op, box(previous), box(operand))
+        var value tree.Expr = tree.Expr.Binary(op, box(previous), box(operand))
         return assignment(mut p, own target, own value, opLine, opColumn, true)
     }
 
     if cur(p) != tkAssign {
-        return Node.Expression(target)
+        return tree.Node.Expression(target)
     }
     var line int = lineAt(p, 0)
     var column int = columnAt(p, 0)
     advance(mut p)
     skipNewlines(mut p)
-    var value Expr = parseExpression(mut p)
+    var value tree.Expr = parseExpression(mut p)
     return assignment(mut p, own target, own value, line, column, false)
 }
 
-func assignment(p mut Parser, target own Expr, value own Expr, line int, column int, compound bool) -> Node {
+func assignment(p mut Parser, target own tree.Expr, value own tree.Expr, line int, column int, compound bool) -> tree.Node {
     match own target {
-        Expr.Ident(name) {
-            return Node.Assign(name, value)
+        tree.Expr.Ident(name) {
+            return tree.Node.Assign(name, value)
         }
-        Expr.Index(object, index) {
-            return Node.ArrayAssign(take(mut object), take(mut index), value, compound)
+        tree.Expr.Index(object, index) {
+            return tree.Node.ArrayAssign(tree.Take(mut object), tree.Take(mut index), value, compound)
         }
-        Expr.Field(object, field) {
-            return Node.FieldAssign(take(mut object), field, value)
+        tree.Expr.Field(object, field) {
+            return tree.Node.FieldAssign(tree.Take(mut object), field, value)
         }
-        Expr.Deref(operand) {
-            return Node.PointerAssign(take(mut operand), value)
+        tree.Expr.Deref(operand) {
+            return tree.Node.PointerAssign(tree.Take(mut operand), value)
         }
         else {
             failAt(mut p, line, column, "this expression cannot be assigned to")
-            return Node.Expression(value)
+            return tree.Node.Expression(value)
         }
     }
 }
 
-func parseVarDecl(p mut Parser) -> Node {
+func parseVarDecl(p mut Parser) -> tree.Node {
     expect(mut p, tkVar)
     if cur(p) != tkIdentifier {
         fail(mut p, "expected variable name")
-        var none Box<Expr>
-        return Node.VarDecl("", "", none)
+        var none Box<tree.Expr>
+        return tree.Node.VarDecl("", "", none)
     }
     var name string = textAt(p, 0)
     advance(mut p)
@@ -1357,32 +1175,32 @@ func parseVarDecl(p mut Parser) -> Node {
         advance(mut p)
     }
     var type string = tryParseType(mut p)
-    var value Box<Expr>
+    var value Box<tree.Expr>
     if cur(p) == tkAssign {
         advance(mut p)
         skipNewlines(mut p)
         value = box(parseExpression(mut p))
     }
-    return Node.VarDecl(name, type, value)
+    return tree.Node.VarDecl(name, type, value)
 }
 
-func parseHeaderExpression(p mut Parser) -> Expr {
+func parseHeaderExpression(p mut Parser) -> tree.Expr {
     var saved bool = p.noStruct
     p.noStruct = true
-    var expr Expr = parseExpression(mut p)
+    var expr tree.Expr = parseExpression(mut p)
     p.noStruct = saved
     return expr
 }
 
-func parseIf(p mut Parser) -> Node {
+func parseIf(p mut Parser) -> tree.Node {
     expect(mut p, tkIf)
-    var condition Expr = parseHeaderExpression(mut p)
+    var condition tree.Expr = parseHeaderExpression(mut p)
     skipNewlines(mut p)
     expect(mut p, tkLeftBrace)
-    var thenBody Vec<Stmt> = parseBlock(mut p)
+    var thenBody Vec<tree.Stmt> = parseBlock(mut p)
 
     var hasElse bool = false
-    var elseBody Vec<Stmt>
+    var elseBody Vec<tree.Stmt>
     if cur(p) == tkElse {
         advance(mut p)
         skipNewlines(mut p)
@@ -1394,7 +1212,7 @@ func parseIf(p mut Parser) -> Node {
             elseBody = parseBlock(mut p)
         }
     }
-    return Node.If(condition, thenBody, hasElse, elseBody)
+    return tree.Node.If(condition, thenBody, hasElse, elseBody)
 }
 
 func startsMatch(p Parser) -> bool {
@@ -1406,20 +1224,20 @@ func startsMatch(p Parser) -> bool {
              next == tkRightBrace || next == tkEof)
 }
 
-func parseMatch(p mut Parser) -> Node {
+func parseMatch(p mut Parser) -> tree.Node {
     advance(mut p)
     var takes bool = false
     if isWord(p, 0, "own") && kindAt(p, 1) != tkLeftBrace && kindAt(p, 1) != tkDot {
         advance(mut p)
         takes = true
     }
-    var subject Expr = parseHeaderExpression(mut p)
+    var subject tree.Expr = parseHeaderExpression(mut p)
     skipNewlines(mut p)
     expect(mut p, tkLeftBrace)
     skipNewlines(mut p)
-    var arms Vec<Arm>
+    var arms Vec<tree.Arm>
     var hasElse bool = false
-    var elseBody Vec<Stmt>
+    var elseBody Vec<tree.Stmt>
     for cur(p) != tkRightBrace && !p.failed {
         if cur(p) == tkElse {
             if hasElse {
@@ -1435,7 +1253,7 @@ func parseMatch(p mut Parser) -> Node {
         }
         var line int = lineAt(p, 0)
         var column int = columnAt(p, 0)
-        var patterns Vec<Expr>
+        var patterns Vec<tree.Expr>
         patterns.push(parseHeaderExpression(mut p))
         for cur(p) == tkComma {
             advance(mut p)
@@ -1444,103 +1262,103 @@ func parseMatch(p mut Parser) -> Node {
         }
         skipNewlines(mut p)
         expect(mut p, tkLeftBrace)
-        var body Vec<Stmt> = parseBlock(mut p)
-        arms.push(Arm{patterns: patterns, body: body, line: line, column: column})
+        var body Vec<tree.Stmt> = parseBlock(mut p)
+        arms.push(tree.Arm{patterns: patterns, body: body, line: line, column: column})
     }
     expect(mut p, tkRightBrace)
-    return Node.Match(subject, arms, hasElse, elseBody, takes)
+    return tree.Node.Match(subject, arms, hasElse, elseBody, takes)
 }
 
-func parseFor(p mut Parser) -> Node {
+func parseFor(p mut Parser) -> tree.Node {
     expect(mut p, tkFor)
-    var condition Box<Expr>
+    var condition Box<tree.Expr>
     if cur(p) == tkVar {
         fail(mut p, "'for' takes only a condition, declare the variable before the loop")
-        var body Vec<Stmt>
-        return Node.For(condition, body)
+        var body Vec<tree.Stmt>
+        return tree.Node.For(condition, body)
     }
     if cur(p) != tkLeftBrace {
         condition = box(parseHeaderExpression(mut p))
     }
     skipNewlines(mut p)
     expect(mut p, tkLeftBrace)
-    return Node.For(condition, parseBlock(mut p))
+    return tree.Node.For(condition, parseBlock(mut p))
 }
 
-func parseReturn(p mut Parser) -> Node {
+func parseReturn(p mut Parser) -> tree.Node {
     expect(mut p, tkReturn)
-    var value Box<Expr>
+    var value Box<tree.Expr>
     if cur(p) != tkNewline && cur(p) != tkRightBrace {
         value = box(parseExpression(mut p))
     }
-    return Node.Return(value)
+    return tree.Node.Return(value)
 }
 
-func parseExpression(p mut Parser) -> Expr {
+func parseExpression(p mut Parser) -> tree.Expr {
     return parseOr(mut p)
 }
 
-func binary(op int, left own Expr, right own Expr) -> Expr {
-    return Expr.Binary(op, box(left), box(right))
+func binary(op int, left own tree.Expr, right own tree.Expr) -> tree.Expr {
+    return tree.Expr.Binary(op, box(left), box(right))
 }
 
-func parseOr(p mut Parser) -> Expr {
-    var left Expr = parseAnd(mut p)
+func parseOr(p mut Parser) -> tree.Expr {
+    var left tree.Expr = parseAnd(mut p)
     for cur(p) == tkOr {
         advance(mut p)
         skipNewlines(mut p)
-        var right Expr = parseAnd(mut p)
+        var right tree.Expr = parseAnd(mut p)
         left = binary(opOr, own left, own right)
     }
     return left
 }
 
-func parseAnd(p mut Parser) -> Expr {
-    var left Expr = parseBitOr(mut p)
+func parseAnd(p mut Parser) -> tree.Expr {
+    var left tree.Expr = parseBitOr(mut p)
     for cur(p) == tkAnd {
         advance(mut p)
         skipNewlines(mut p)
-        var right Expr = parseEquality(mut p)
+        var right tree.Expr = parseEquality(mut p)
         left = binary(opAnd, own left, own right)
     }
     return left
 }
 
-func parseBitOr(p mut Parser) -> Expr {
-    var left Expr = parseBitXor(mut p)
+func parseBitOr(p mut Parser) -> tree.Expr {
+    var left tree.Expr = parseBitXor(mut p)
     for cur(p) == tkPipe && !isCompound(p) {
         advance(mut p)
         skipNewlines(mut p)
-        var right Expr = parseBitXor(mut p)
+        var right tree.Expr = parseBitXor(mut p)
         left = binary(opBitOr, own left, own right)
     }
     return left
 }
 
-func parseBitXor(p mut Parser) -> Expr {
-    var left Expr = parseBitAnd(mut p)
+func parseBitXor(p mut Parser) -> tree.Expr {
+    var left tree.Expr = parseBitAnd(mut p)
     for cur(p) == tkCaret && !isCompound(p) {
         advance(mut p)
         skipNewlines(mut p)
-        var right Expr = parseBitAnd(mut p)
+        var right tree.Expr = parseBitAnd(mut p)
         left = binary(opBitXor, own left, own right)
     }
     return left
 }
 
-func parseBitAnd(p mut Parser) -> Expr {
-    var left Expr = parseEquality(mut p)
+func parseBitAnd(p mut Parser) -> tree.Expr {
+    var left tree.Expr = parseEquality(mut p)
     for cur(p) == tkAmpersand && !isCompound(p) {
         advance(mut p)
         skipNewlines(mut p)
-        var right Expr = parseEquality(mut p)
+        var right tree.Expr = parseEquality(mut p)
         left = binary(opBitAnd, own left, own right)
     }
     return left
 }
 
-func parseEquality(p mut Parser) -> Expr {
-    var left Expr = parseComparison(mut p)
+func parseEquality(p mut Parser) -> tree.Expr {
+    var left tree.Expr = parseComparison(mut p)
     for cur(p) == tkEqual || cur(p) == tkNotEqual {
         var op int = opEqual
         if cur(p) == tkNotEqual {
@@ -1548,7 +1366,7 @@ func parseEquality(p mut Parser) -> Expr {
         }
         advance(mut p)
         skipNewlines(mut p)
-        var right Expr = parseComparison(mut p)
+        var right tree.Expr = parseComparison(mut p)
         left = binary(op, own left, own right)
     }
     return left
@@ -1570,20 +1388,20 @@ func comparisonOperator(kind int) -> int {
     return 0 - 1
 }
 
-func parseComparison(p mut Parser) -> Expr {
-    var left Expr = parseShift(mut p)
+func parseComparison(p mut Parser) -> tree.Expr {
+    var left tree.Expr = parseShift(mut p)
     for comparisonOperator(cur(p)) >= 0 {
         var op int = comparisonOperator(cur(p))
         advance(mut p)
         skipNewlines(mut p)
-        var right Expr = parseAdditive(mut p)
+        var right tree.Expr = parseAdditive(mut p)
         left = binary(op, own left, own right)
     }
     return left
 }
 
-func parseShift(p mut Parser) -> Expr {
-    var left Expr = parseAdditive(mut p)
+func parseShift(p mut Parser) -> tree.Expr {
+    var left tree.Expr = parseAdditive(mut p)
     for (cur(p) == tkLShift || cur(p) == tkRShift) && !isCompound(p) {
         var op int = opShl
         if cur(p) == tkRShift {
@@ -1591,14 +1409,14 @@ func parseShift(p mut Parser) -> Expr {
         }
         advance(mut p)
         skipNewlines(mut p)
-        var right Expr = parseAdditive(mut p)
+        var right tree.Expr = parseAdditive(mut p)
         left = binary(op, own left, own right)
     }
     return left
 }
 
-func parseAdditive(p mut Parser) -> Expr {
-    var left Expr = parseMultiplicative(mut p)
+func parseAdditive(p mut Parser) -> tree.Expr {
+    var left tree.Expr = parseMultiplicative(mut p)
     for (cur(p) == tkPlus || cur(p) == tkMinus || cur(p) == tkDoublePlus) && !isCompound(p) {
         var op int = opAdd
         if cur(p) == tkMinus {
@@ -1608,14 +1426,14 @@ func parseAdditive(p mut Parser) -> Expr {
         }
         advance(mut p)
         skipNewlines(mut p)
-        var right Expr = parseMultiplicative(mut p)
+        var right tree.Expr = parseMultiplicative(mut p)
         left = binary(op, own left, own right)
     }
     return left
 }
 
-func parseMultiplicative(p mut Parser) -> Expr {
-    var left Expr = parseCast(mut p)
+func parseMultiplicative(p mut Parser) -> tree.Expr {
+    var left tree.Expr = parseCast(mut p)
     for (cur(p) == tkStar || cur(p) == tkSlash || cur(p) == tkPercent) && !isCompound(p) {
         var op int = opMul
         if cur(p) == tkSlash {
@@ -1625,14 +1443,14 @@ func parseMultiplicative(p mut Parser) -> Expr {
         }
         advance(mut p)
         skipNewlines(mut p)
-        var right Expr = parseCast(mut p)
+        var right tree.Expr = parseCast(mut p)
         left = binary(op, own left, own right)
     }
     return left
 }
 
-func parseCast(p mut Parser) -> Expr {
-    var expr Expr = parseUnary(mut p)
+func parseCast(p mut Parser) -> tree.Expr {
+    var expr tree.Expr = parseUnary(mut p)
     for cur(p) == tkAs {
         advance(mut p)
         var targetType string = ""
@@ -1645,28 +1463,28 @@ func parseCast(p mut Parser) -> Expr {
                 fail(mut p, "expected type after 'as'")
             }
         }
-        expr = Expr.Cast(box(expr), targetType)
+        expr = tree.Expr.Cast(box(expr), targetType)
     }
     return expr
 }
 
-func parseUnary(p mut Parser) -> Expr {
+func parseUnary(p mut Parser) -> tree.Expr {
     var kind int = cur(p)
     if kind == tkMinus {
         advance(mut p)
-        return Expr.Unary(unaryNeg, box(parseUnary(mut p)))
+        return tree.Expr.Unary(unaryNeg, box(parseUnary(mut p)))
     }
     if kind == tkNot {
         advance(mut p)
-        return Expr.Unary(unaryNot, box(parseUnary(mut p)))
+        return tree.Expr.Unary(unaryNot, box(parseUnary(mut p)))
     }
     if kind == tkAmpersand {
         advance(mut p)
-        return Expr.AddressOf(box(parseUnary(mut p)))
+        return tree.Expr.AddressOf(box(parseUnary(mut p)))
     }
     if kind == tkStar {
         advance(mut p)
-        return Expr.Deref(box(parseUnary(mut p)))
+        return tree.Expr.Deref(box(parseUnary(mut p)))
     }
     return parsePrimary(mut p)
 }
@@ -1751,9 +1569,9 @@ func parseFormatSpec(text string) -> Spec {
     return spec
 }
 
-func literalPart(text own string) -> Part {
-    var none Box<Expr>
-    return Part{isCode: false, text: text, code: none, hasSpec: false, width: 0 - 1, format: formatAuto, padding: 32}
+func literalPart(text own string) -> tree.Part {
+    var none Box<tree.Expr>
+    return tree.Part{isCode: false, text: text, code: none, hasSpec: false, width: 0 - 1, format: formatAuto, padding: 32}
 }
 
 func lexText(text string) -> string {
@@ -1762,10 +1580,10 @@ func lexText(text string) -> string {
     }
 }
 
-func parseTemplateString(p mut Parser, text string) -> Expr {
+func parseTemplateString(p mut Parser, text string) -> tree.Expr {
     var litLine int = lineAt(p, 0 - 1)
     var litColumn int = columnAt(p, 0 - 1)
-    var parts Vec<Part>
+    var parts Vec<tree.Part>
     var n int = string.len(text)
     var i int = 0
     var literalStart int = 0
@@ -1794,26 +1612,26 @@ func parseTemplateString(p mut Parser, text string) -> Expr {
             }
             if depth != 0 {
                 failAt(mut p, litLine, litColumn, "'$" ++ "(' in this string is never closed with ')'")
-                return placeholder()
+                return tree.Placeholder()
             }
             var exprText string = string.substr(text, exprStart, exprEnd - exprStart)
             var spec Spec = parseFormatSpec(exprText)
             var lexed string = lexText(spec.expr)
-            var reader Reader = Reader{text: lexed, pos: 1}
+            var reader tree.Reader = tree.Reader{text: lexed, pos: 1}
             if byteAt(reader.text, 0) == 69 {
-                failAt(mut p, litLine, litColumn, "in '$" ++ "(" ++ exprText ++ ")': " ++ readText(mut reader))
-                return placeholder()
+                failAt(mut p, litLine, litColumn, "in '$" ++ "(" ++ exprText ++ ")': " ++ tree.ReadText(mut reader))
+                return tree.Placeholder()
             }
             var sub Parser = newParser(own readTokens(mut reader))
-            var expr Expr = parseExpression(mut sub)
+            var expr tree.Expr = parseExpression(mut sub)
             if !sub.failed && cur(sub) != tkEof {
                 fail(mut sub, "unexpected text after the expression")
             }
             if sub.failed {
                 failAt(mut p, litLine, litColumn, "in '$" ++ "(" ++ exprText ++ ")': " ++ sub.errMessage)
-                return placeholder()
+                return tree.Placeholder()
             }
-            parts.push(Part{isCode: true, text: "", code: box(expr), hasSpec: spec.has, width: spec.width,
+            parts.push(tree.Part{isCode: true, text: "", code: box(expr), hasSpec: spec.has, width: spec.width,
                             format: spec.format, padding: spec.padding})
             literalStart = i
         } else {
@@ -1823,30 +1641,30 @@ func parseTemplateString(p mut Parser, text string) -> Expr {
     if literalStart < n {
         parts.push(literalPart(string.substr(text, literalStart, n - literalStart)))
     }
-    return Expr.Template(parts)
+    return tree.Expr.Template(parts)
 }
 
-func parseIndexOrSlice(p mut Parser, object own Expr) -> Expr {
+func parseIndexOrSlice(p mut Parser, object own tree.Expr) -> tree.Expr {
     expect(mut p, tkLBracket)
-    var low Box<Expr>
+    var low Box<tree.Expr>
     if cur(p) != tkColon {
         low = box(parseExpression(mut p))
         if cur(p) != tkColon {
             expect(mut p, tkRBracket)
-            return Expr.Index(box(object), low)
+            return tree.Expr.Index(box(object), low)
         }
     }
     advance(mut p)
-    var high Box<Expr>
+    var high Box<tree.Expr>
     if cur(p) != tkRBracket {
         high = box(parseExpression(mut p))
     }
     expect(mut p, tkRBracket)
-    return Expr.Slice(box(object), low, high)
+    return tree.Expr.Slice(box(object), low, high)
 }
 
-func parsePostfix(p mut Parser, start own Expr) -> Expr {
-    var expr Expr = start
+func parsePostfix(p mut Parser, start own tree.Expr) -> tree.Expr {
+    var expr tree.Expr = start
     for cur(p) == tkDot || cur(p) == tkLBracket {
         if cur(p) == tkLBracket {
             expr = parseIndexOrSlice(mut p, own expr)
@@ -1860,20 +1678,20 @@ func parsePostfix(p mut Parser, start own Expr) -> Expr {
         var member string = textAt(p, 0)
         advance(mut p)
         if cur(p) != tkLeftParen {
-            expr = Expr.Field(box(expr), member)
+            expr = tree.Expr.Field(box(expr), member)
             continue
         }
         advance(mut p)
-        var receiver Box<Expr> = box(expr)
-        expr = Expr.MethodCall(receiver, member, parseArgList(mut p))
+        var receiver Box<tree.Expr> = box(expr)
+        expr = tree.Expr.MethodCall(receiver, member, parseArgList(mut p))
     }
     return expr
 }
 
-func parseStructLiteral(p mut Parser, name string) -> Expr {
+func parseStructLiteral(p mut Parser, name string) -> tree.Expr {
     expect(mut p, tkLeftBrace)
     skipNewlines(mut p)
-    var fields Vec<FieldInit>
+    var fields Vec<tree.FieldInit>
     for cur(p) != tkRightBrace && !p.failed {
         if cur(p) != tkIdentifier {
             fail(mut p, "expected field name in struct literal")
@@ -1882,56 +1700,56 @@ func parseStructLiteral(p mut Parser, name string) -> Expr {
         var fieldName string = textAt(p, 0)
         advance(mut p)
         expect(mut p, tkColon)
-        fields.push(FieldInit{name: fieldName, value: parseExpression(mut p)})
+        fields.push(tree.FieldInit{name: fieldName, value: parseExpression(mut p)})
         if cur(p) == tkComma {
             advance(mut p)
         }
         skipNewlines(mut p)
     }
     expect(mut p, tkRightBrace)
-    return parsePostfix(mut p, own Expr.StructLit(clone(name), fields))
+    return parsePostfix(mut p, own tree.Expr.StructLit(clone(name), fields))
 }
 
-func parsePrimary(p mut Parser) -> Expr {
+func parsePrimary(p mut Parser) -> tree.Expr {
     var kind int = cur(p)
     if kind == tkNumber {
         var text string = textAt(p, 0)
         advance(mut p)
-        return Expr.Number(text)
+        return tree.Expr.Number(text)
     }
     if kind == tkFloat {
         var text string = textAt(p, 0)
         advance(mut p)
-        return Expr.Float(text)
+        return tree.Expr.Float(text)
     }
     if kind == tkBool {
         var value bool = same(textAt(p, 0), "1")
         advance(mut p)
-        return Expr.Bool(value)
+        return tree.Expr.Bool(value)
     }
     if kind == tkString {
         var text string = textAt(p, 0)
         advance(mut p)
         if cur(p) == tkLBracket {
             advance(mut p)
-            var index Expr = parseExpression(mut p)
+            var index tree.Expr = parseExpression(mut p)
             expect(mut p, tkRBracket)
-            return Expr.StringIndex(box(Expr.Str(text)), box(index))
+            return tree.Expr.StringIndex(box(tree.Expr.Str(text)), box(index))
         }
         if string.contains(text, "$" ++ "(") {
             return parseTemplateString(mut p, text)
         }
-        return Expr.Str(text)
+        return tree.Expr.Str(text)
     }
     if kind == tkFunc {
         advance(mut p)
         expect(mut p, tkLeftParen)
-        var params Vec<Param> = parseParamList(mut p)
+        var params Vec<tree.Param> = parseParamList(mut p)
         expect(mut p, tkRightParen)
         var returnType string = parseOptionalReturnType(mut p)
         skipNewlines(mut p)
         expect(mut p, tkLeftBrace)
-        return Expr.Function(params, returnType, parseBlock(mut p))
+        return tree.Expr.Function(params, returnType, parseBlock(mut p))
     }
     if kind == tkIdentifier {
         var name string = textAt(p, 0)
@@ -1945,7 +1763,7 @@ func parsePrimary(p mut Parser) -> Expr {
             advance(mut p)
             if cur(p) != tkIdentifier {
                 fail(mut p, "expected member name after '.'")
-                return placeholder()
+                return tree.Placeholder()
             }
             var member string = textAt(p, 0)
             advance(mut p)
@@ -1961,34 +1779,34 @@ func parsePrimary(p mut Parser) -> Expr {
 
             if cur(p) == tkLeftParen {
                 advance(mut p)
-                var args Vec<Expr> = parseArgList(mut p)
-                return parsePostfix(mut p, own Expr.ModuleCall(name, member, args))
+                var args Vec<tree.Expr> = parseArgList(mut p)
+                return parsePostfix(mut p, own tree.Expr.ModuleCall(name, member, args))
             }
-            return parsePostfix(mut p, own Expr.Field(box(Expr.Ident(name)), member))
+            return parsePostfix(mut p, own tree.Expr.Field(box(tree.Expr.Ident(name)), member))
         }
 
         if cur(p) == tkLeftParen {
             advance(mut p)
-            var args Vec<Expr> = parseArgList(mut p)
-            return parsePostfix(mut p, own Expr.Call(name, args))
+            var args Vec<tree.Expr> = parseArgList(mut p)
+            return parsePostfix(mut p, own tree.Expr.Call(name, args))
         }
 
         if cur(p) == tkLBracket {
-            return parsePostfix(mut p, own Expr.Ident(name))
+            return parsePostfix(mut p, own tree.Expr.Ident(name))
         }
 
         if cur(p) == tkLeftBrace && !p.noStruct {
             return parseStructLiteral(mut p, name)
         }
 
-        return Expr.Ident(name)
+        return tree.Expr.Ident(name)
     }
     if kind == tkLeftParen {
         advance(mut p)
         skipNewlines(mut p)
         var saved bool = p.noStruct
         p.noStruct = false
-        var expr Expr = parseExpression(mut p)
+        var expr tree.Expr = parseExpression(mut p)
         p.noStruct = saved
         skipNewlines(mut p)
         expect(mut p, tkRightParen)
@@ -1999,7 +1817,7 @@ func parsePrimary(p mut Parser) -> Expr {
         skipNewlines(mut p)
         var saved bool = p.noStruct
         p.noStruct = false
-        var elements Vec<Expr>
+        var elements Vec<tree.Expr>
         for cur(p) != tkRBracket && !p.failed {
             elements.push(parseExpression(mut p))
             skipNewlines(mut p)
@@ -2011,345 +1829,26 @@ func parsePrimary(p mut Parser) -> Expr {
         }
         expect(mut p, tkRBracket)
         p.noStruct = saved
-        return parsePostfix(mut p, own Expr.Array(elements))
+        return parsePostfix(mut p, own tree.Expr.Array(elements))
     }
     if kind == tkSemicolon {
         fail(mut p, "';' is not used, end a statement with a new line")
-        return placeholder()
+        return tree.Placeholder()
     }
     if kind == tkColon {
         fail(mut p, "unexpected ':' (to declare a variable write 'var name = value')")
-        return placeholder()
+        return tree.Placeholder()
     }
     fail(mut p, "expected an expression, found " ++ kindName(kind))
-    return placeholder()
-}
-
-func wInt(value int) -> string {
-    return "$(value) "
-}
-
-func wBool(value bool) -> string {
-    if value {
-        return "1 "
-    }
-    return "0 "
-}
-
-func wText(text string) -> string {
-    return "$(string.len(text)):" ++ text
-}
-
-func join(pieces Vec<string>, low int, high int) -> string {
-    if high - low == 0 {
-        return ""
-    }
-    if high - low == 1 {
-        return clone(pieces[low])
-    }
-    var middle int = (low + high) / 2
-    return join(pieces, low, middle) ++ join(pieces, middle, high)
-}
-
-func wList(pieces Vec<string>) -> string {
-    return wInt(pieces.len) ++ join(pieces, 0, pieces.len)
-}
-
-func wTexts(items Vec<string>) -> string {
-    var pieces Vec<string>
-    var i int = 0
-    for i < items.len {
-        pieces.push(wText(items[i]))
-        i += 1
-    }
-    return wList(pieces)
-}
-
-func wParam(param Param) -> string {
-    return wText(param.name) ++ wText(param.type) ++ wBool(param.isComptime) ++ wInt(param.line) ++
-           wInt(param.column) ++ wInt(param.mode)
-}
-
-func wParams(params Vec<Param>) -> string {
-    var pieces Vec<string>
-    var i int = 0
-    for i < params.len {
-        pieces.push(wParam(params[i]))
-        i += 1
-    }
-    return wList(pieces)
-}
-
-func wExprs(items Vec<Expr>) -> string {
-    var pieces Vec<string>
-    var i int = 0
-    for i < items.len {
-        pieces.push(wExpr(items[i]))
-        i += 1
-    }
-    return wList(pieces)
-}
-
-func wOptional(value Box<Expr>) -> string {
-    if value.isEmpty {
-        return "0 "
-    }
-    return "1 " ++ wExpr(value.value)
-}
-
-func wPart(part Part) -> string {
-    if !part.isCode {
-        return "0 " ++ wText(part.text)
-    }
-    var out string = "1 " ++ wExpr(part.code.value)
-    if !part.hasSpec {
-        return out ++ "0 "
-    }
-    out = out ++ "1 "
-    if part.width < 0 {
-        out = out ++ "0 "
-    } else {
-        out = out ++ "1 " ++ wInt(part.width)
-    }
-    return out ++ wInt(part.format) ++ wInt(part.padding)
-}
-
-func wExpr(e Expr) -> string {
-    match e {
-        Expr.Number(text) {
-            return "0 " ++ wText(text)
-        }
-        Expr.Float(text) {
-            return "1 " ++ wText(text)
-        }
-        Expr.Bool(value) {
-            return "2 " ++ wBool(value)
-        }
-        Expr.Str(text) {
-            return "3 " ++ wText(text)
-        }
-        Expr.Template(parts) {
-            var pieces Vec<string>
-            var i int = 0
-            for i < parts.len {
-                pieces.push(wPart(parts[i]))
-                i += 1
-            }
-            return "4 " ++ wList(pieces)
-        }
-        Expr.Ident(name) {
-            return "5 " ++ wText(name)
-        }
-        Expr.Binary(op, left, right) {
-            return "6 " ++ wInt(op) ++ wExpr(left.value) ++ wExpr(right.value)
-        }
-        Expr.Unary(op, operand) {
-            return "7 " ++ wInt(op) ++ wExpr(operand.value)
-        }
-        Expr.Call(name, args) {
-            return "8 " ++ wText(name) ++ wExprs(args)
-        }
-        Expr.ModuleCall(object, member, args) {
-            return "9 " ++ wText(object) ++ wText(member) ++ wExprs(args) ++ "0 "
-        }
-        Expr.MethodCall(receiver, member, args) {
-            return "9 " ++ wText("") ++ wText(member) ++ wExprs(args) ++ "1 " ++ wExpr(receiver.value)
-        }
-        Expr.Index(object, index) {
-            return "10 " ++ wExpr(object.value) ++ wExpr(index.value)
-        }
-        Expr.StringIndex(text, index) {
-            return "11 " ++ wExpr(text.value) ++ wExpr(index.value)
-        }
-        Expr.AddressOf(operand) {
-            return "12 " ++ wExpr(operand.value)
-        }
-        Expr.Deref(operand) {
-            return "13 " ++ wExpr(operand.value)
-        }
-        Expr.Field(object, field) {
-            return "14 " ++ wExpr(object.value) ++ wText(field)
-        }
-        Expr.Function(params, returnType, body) {
-            return "15 " ++ wParams(params) ++ wText(returnType) ++ wStmts(body)
-        }
-        Expr.StructLit(name, fields) {
-            var pieces Vec<string>
-            var i int = 0
-            for i < fields.len {
-                pieces.push(wText(fields[i].name) ++ wExpr(fields[i].value))
-                i += 1
-            }
-            return "16 " ++ wText(name) ++ wList(pieces)
-        }
-        Expr.Cast(operand, type) {
-            return "17 " ++ wExpr(operand.value) ++ wText(type)
-        }
-        Expr.Slice(object, low, high) {
-            return "18 " ++ wExpr(object.value) ++ wOptional(low) ++ wOptional(high)
-        }
-        Expr.ArgMode(mode, operand) {
-            return "19 " ++ wInt(mode) ++ wExpr(operand.value)
-        }
-        Expr.Array(elements) {
-            return "20 " ++ wExprs(elements)
-        }
-    }
-}
-
-func wConst(decl ConstDecl) -> string {
-    return wText(decl.name) ++ wText(decl.type) ++ wExpr(decl.value) ++ wBool(decl.exported) ++
-           wInt(decl.line) ++ wInt(decl.column)
-}
-
-func wStmts(stmts Vec<Stmt>) -> string {
-    var pieces Vec<string>
-    var i int = 0
-    for i < stmts.len {
-        pieces.push(wStmt(stmts[i]))
-        i += 1
-    }
-    return wList(pieces)
-}
-
-func wOptionalBlock(present bool, body Vec<Stmt>) -> string {
-    if !present {
-        return "0 "
-    }
-    return "1 " ++ wStmts(body)
-}
-
-func wNode(node Node) -> string {
-    match node {
-        Node.VarDecl(name, type, value) {
-            return "0 " ++ wText(name) ++ wText(type) ++ wOptional(value)
-        }
-        Node.Assign(name, value) {
-            return "1 " ++ wText(name) ++ wExpr(value)
-        }
-        Node.ArrayAssign(object, index, value, compound) {
-            return "2 " ++ wExpr(object) ++ wExpr(index) ++ wExpr(value) ++ wBool(compound)
-        }
-        Node.PointerAssign(target, value) {
-            return "3 " ++ wExpr(target) ++ wExpr(value)
-        }
-        Node.FieldAssign(object, field, value) {
-            return "4 " ++ wExpr(object) ++ wText(field) ++ wExpr(value)
-        }
-        Node.If(condition, thenBody, hasElse, elseBody) {
-            return "5 " ++ wExpr(condition) ++ wStmts(thenBody) ++ wOptionalBlock(hasElse, elseBody)
-        }
-        Node.For(condition, body) {
-            return "6 " ++ wOptional(condition) ++ wStmts(body)
-        }
-        Node.Return(value) {
-            return "7 " ++ wOptional(value)
-        }
-        Node.Expression(expr) {
-            return "8 " ++ wExpr(expr)
-        }
-        Node.Comptime(body) {
-            return "9 " ++ wStmts(body)
-        }
-        Node.Break {
-            return "10 "
-        }
-        Node.Continue {
-            return "11 "
-        }
-        Node.Const(decl) {
-            return "12 " ++ wConst(decl)
-        }
-        Node.Match(subject, arms, hasElse, elseBody, takes) {
-            var pieces Vec<string>
-            var i int = 0
-            for i < arms.len {
-                pieces.push(wExprs(arms[i].patterns) ++ wStmts(arms[i].body) ++ wInt(arms[i].line) ++
-                            wInt(arms[i].column))
-                i += 1
-            }
-            return "13 " ++ wExpr(subject) ++ wList(pieces) ++ wOptionalBlock(hasElse, elseBody) ++ wBool(takes)
-        }
-        Node.Unsafe(body) {
-            return "14 " ++ wStmts(body)
-        }
-    }
-}
-
-func wStmt(stmt Stmt) -> string {
-    return wInt(stmt.line) ++ wInt(stmt.column) ++ wNode(stmt.node)
-}
-
-func wFunction(f Function) -> string {
-    var receiver string = "0 "
-    if f.hasReceiver {
-        receiver = "1 " ++ wParam(f.receiver)
-    }
-    return wText(f.name) ++ receiver ++ wParams(f.params) ++ wText(f.returnType) ++ wStmts(f.body) ++
-           wBool(f.exported) ++ wBool(f.unsafe) ++ wBool(f.extern) ++ wInt(f.line) ++ wInt(f.column)
-}
-
-func wStruct(decl StructDecl) -> string {
-    return wText(decl.name) ++ wTexts(decl.typeParams) ++ wParams(decl.fields) ++ wInt(decl.line) ++
-           wInt(decl.column) ++ wBool(decl.isEnum) ++ wBool(decl.exported)
-}
-
-func wEnum(decl EnumDecl) -> string {
-    var sizes Vec<string>
-    var i int = 0
-    for i < decl.payloadSizes.len {
-        sizes.push(wInt(decl.payloadSizes[i]))
-        i += 1
-    }
-    return wText(decl.name) ++ wTexts(decl.variants) ++ wList(sizes) ++ wBool(decl.hasData) ++
-           wBool(decl.exported) ++ wInt(decl.line) ++ wInt(decl.column)
-}
-
-func wProgram(program Program) -> string {
-    var imports Vec<string>
-    var i int = 0
-    for i < program.imports.len {
-        var alias string = "0 "
-        if program.imports[i].hasAlias {
-            alias = "1 " ++ wText(program.imports[i].alias)
-        }
-        imports.push(wText(program.imports[i].path) ++ alias)
-        i += 1
-    }
-    var functions Vec<string>
-    i = 0
-    for i < program.functions.len {
-        functions.push(wFunction(program.functions[i]))
-        i += 1
-    }
-    var structs Vec<string>
-    i = 0
-    for i < program.structs.len {
-        structs.push(wStruct(program.structs[i]))
-        i += 1
-    }
-    var enums Vec<string>
-    i = 0
-    for i < program.enums.len {
-        enums.push(wEnum(program.enums[i]))
-        i += 1
-    }
-    var consts Vec<string>
-    i = 0
-    for i < program.consts.len {
-        consts.push(wConst(program.consts[i]))
-        i += 1
-    }
-    return wText(program.packageName) ++ wList(imports) ++ wList(functions) ++ wList(structs) ++ wList(enums) ++
-           wList(consts)
+    return tree.Placeholder()
 }
 
 pub fn ParseTokens(tokens string) -> string {
-    var reader Reader = Reader{text: clone(tokens), pos: 0}
+    var reader tree.Reader = tree.Reader{text: clone(tokens), pos: 0}
     var p Parser = newParser(own readTokens(mut reader))
-    var program Program = parseProgram(mut p)
+    var program tree.Program = parseProgram(mut p)
     if p.failed {
-        return "E" ++ wInt(p.errLine) ++ wInt(p.errColumn) ++ wText(p.errMessage)
+        return "E" ++ tree.WriteInt(p.errLine) ++ tree.WriteInt(p.errColumn) ++ tree.WriteText(p.errMessage)
     }
-    return "T" ++ wProgram(program)
+    return "T" ++ tree.WriteProgram(program)
 }

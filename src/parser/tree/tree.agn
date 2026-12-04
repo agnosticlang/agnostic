@@ -1,0 +1,939 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package tree
+
+import "string"
+
+pub struct Param {
+    name string
+    type string
+    isComptime bool
+    line int
+    column int
+    mode int
+}
+
+pub struct Part {
+    isCode bool
+    text string
+    code Box<Expr>
+    hasSpec bool
+    width int
+    format int
+    padding int
+}
+
+pub struct FieldInit {
+    name string
+    value Expr
+}
+
+pub enum Expr {
+    Number(string),
+    Float(string),
+    Bool(bool),
+    Str(string),
+    Template(Vec<Part>),
+    Ident(string),
+    Binary(int, Box<Expr>, Box<Expr>),
+    Unary(int, Box<Expr>),
+    Call(string, Vec<Expr>),
+    ModuleCall(string, string, Vec<Expr>),
+    MethodCall(Box<Expr>, string, Vec<Expr>),
+    Index(Box<Expr>, Box<Expr>),
+    StringIndex(Box<Expr>, Box<Expr>),
+    AddressOf(Box<Expr>),
+    Deref(Box<Expr>),
+    Field(Box<Expr>, string),
+    Function(Vec<Param>, string, Vec<Stmt>),
+    StructLit(string, Vec<FieldInit>),
+    Cast(Box<Expr>, string),
+    Slice(Box<Expr>, Box<Expr>, Box<Expr>),
+    ArgMode(int, Box<Expr>),
+    Array(Vec<Expr>),
+}
+
+pub struct ConstDecl {
+    name string
+    type string
+    value Expr
+    exported bool
+    line int
+    column int
+    file string
+}
+
+pub struct Arm {
+    patterns Vec<Expr>
+    body Vec<Stmt>
+    line int
+    column int
+}
+
+pub enum Node {
+    VarDecl(string, string, Box<Expr>),
+    Assign(string, Expr),
+    ArrayAssign(Expr, Expr, Expr, bool),
+    PointerAssign(Expr, Expr),
+    FieldAssign(Expr, string, Expr),
+    If(Expr, Vec<Stmt>, bool, Vec<Stmt>),
+    For(Box<Expr>, Vec<Stmt>),
+    Return(Box<Expr>),
+    Expression(Expr),
+    Comptime(Vec<Stmt>),
+    Break,
+    Continue,
+    Const(ConstDecl),
+    Match(Expr, Vec<Arm>, bool, Vec<Stmt>, bool),
+    Unsafe(Vec<Stmt>),
+}
+
+pub struct Stmt {
+    node Node
+    line int
+    column int
+}
+
+pub struct Function {
+    name string
+    hasReceiver bool
+    receiver Param
+    params Vec<Param>
+    returnType string
+    body Vec<Stmt>
+    exported bool
+    unsafe bool
+    extern bool
+    line int
+    column int
+    module string
+    file string
+}
+
+pub struct StructDecl {
+    name string
+    typeParams Vec<string>
+    fields Vec<Param>
+    line int
+    column int
+    isEnum bool
+    exported bool
+    module string
+    file string
+}
+
+pub struct EnumDecl {
+    name string
+    variants Vec<string>
+    payloadSizes Vec<int>
+    hasData bool
+    exported bool
+    line int
+    column int
+    file string
+}
+
+pub struct Import {
+    path string
+    hasAlias bool
+    alias string
+    module string
+}
+
+pub struct Module {
+    name string
+    consts Vec<ConstDecl>
+}
+
+pub struct Program {
+    packageName string
+    imports Vec<Import>
+    functions Vec<Function>
+    structs Vec<StructDecl>
+    enums Vec<EnumDecl>
+    consts Vec<ConstDecl>
+    modules Vec<Module>
+}
+
+pub struct Reader {
+    text string
+    pos int
+}
+
+func byteAt(text string, at int) -> int {
+    var c Option<int> = string.charAt(text, at)
+    return c.value
+}
+
+func isDigit(c int) -> bool {
+    return c >= 48 && c <= 57
+}
+
+pub fn ReadTag(r mut Reader) -> int {
+    var tag int = byteAt(r.text, r.pos)
+    r.pos += 1
+    return tag
+}
+
+pub fn ReadInt(r mut Reader) -> int {
+    var negative bool = false
+    if byteAt(r.text, r.pos) == 45 {
+        negative = true
+        r.pos += 1
+    }
+    var value int = 0
+    for isDigit(byteAt(r.text, r.pos)) {
+        value = value * 10 + byteAt(r.text, r.pos) - 48
+        r.pos += 1
+    }
+    r.pos += 1
+    if negative {
+        return 0 - value
+    }
+    return value
+}
+
+pub fn ReadBool(r mut Reader) -> bool {
+    return ReadInt(mut r) != 0
+}
+
+pub fn ReadText(r mut Reader) -> string {
+    var length int = 0
+    for isDigit(byteAt(r.text, r.pos)) {
+        length = length * 10 + byteAt(r.text, r.pos) - 48
+        r.pos += 1
+    }
+    r.pos += 1
+    var text string = string.substr(r.text, r.pos, length)
+    r.pos += length
+    return text
+}
+
+pub fn Placeholder() -> Expr {
+    return Expr.Bool(false)
+}
+
+pub fn Take(b mut Box<Expr>) -> Expr {
+    return replace(mut b.value, Placeholder())
+}
+
+func readTexts(r mut Reader) -> Vec<string> {
+    var items Vec<string>
+    var count int = ReadInt(mut r)
+    var i int = 0
+    for i < count {
+        items.push(ReadText(mut r))
+        i += 1
+    }
+    return items
+}
+
+func readParam(r mut Reader) -> Param {
+    var name string = ReadText(mut r)
+    var type string = ReadText(mut r)
+    var isComptime bool = ReadBool(mut r)
+    var line int = ReadInt(mut r)
+    var column int = ReadInt(mut r)
+    return Param{name: name, type: type, isComptime: isComptime, line: line, column: column, mode: ReadInt(mut r)}
+}
+
+func readParams(r mut Reader) -> Vec<Param> {
+    var items Vec<Param>
+    var count int = ReadInt(mut r)
+    var i int = 0
+    for i < count {
+        items.push(readParam(mut r))
+        i += 1
+    }
+    return items
+}
+
+func readExprs(r mut Reader) -> Vec<Expr> {
+    var items Vec<Expr>
+    var count int = ReadInt(mut r)
+    var i int = 0
+    for i < count {
+        items.push(readExpr(mut r))
+        i += 1
+    }
+    return items
+}
+
+func readOptional(r mut Reader) -> Box<Expr> {
+    var value Box<Expr>
+    if ReadBool(mut r) {
+        value = box(readExpr(mut r))
+    }
+    return value
+}
+
+func readBoxed(r mut Reader) -> Box<Expr> {
+    return box(readExpr(mut r))
+}
+
+func readPart(r mut Reader) -> Part {
+    var none Box<Expr>
+    if !ReadBool(mut r) {
+        return Part{isCode: false, text: ReadText(mut r), code: none, hasSpec: false, width: 0 - 1, format: 4,
+                    padding: 32}
+    }
+    var part Part = Part{isCode: true, text: "", code: readBoxed(mut r), hasSpec: false, width: 0 - 1, format: 4,
+                         padding: 32}
+    if ReadBool(mut r) {
+        part.hasSpec = true
+        if ReadBool(mut r) {
+            part.width = ReadInt(mut r)
+        }
+        part.format = ReadInt(mut r)
+        part.padding = ReadInt(mut r)
+    }
+    return part
+}
+
+func readExpr(r mut Reader) -> Expr {
+    var tag int = ReadInt(mut r)
+    if tag == 0 {
+        return Expr.Number(ReadText(mut r))
+    }
+    if tag == 1 {
+        return Expr.Float(ReadText(mut r))
+    }
+    if tag == 2 {
+        return Expr.Bool(ReadBool(mut r))
+    }
+    if tag == 3 {
+        return Expr.Str(ReadText(mut r))
+    }
+    if tag == 4 {
+        var parts Vec<Part>
+        var count int = ReadInt(mut r)
+        var i int = 0
+        for i < count {
+            parts.push(readPart(mut r))
+            i += 1
+        }
+        return Expr.Template(parts)
+    }
+    if tag == 5 {
+        return Expr.Ident(ReadText(mut r))
+    }
+    if tag == 6 {
+        var op int = ReadInt(mut r)
+        var left Box<Expr> = readBoxed(mut r)
+        return Expr.Binary(op, left, readBoxed(mut r))
+    }
+    if tag == 7 {
+        var op int = ReadInt(mut r)
+        return Expr.Unary(op, readBoxed(mut r))
+    }
+    if tag == 8 {
+        var name string = ReadText(mut r)
+        return Expr.Call(name, readExprs(mut r))
+    }
+    if tag == 9 {
+        var object string = ReadText(mut r)
+        var member string = ReadText(mut r)
+        var args Vec<Expr> = readExprs(mut r)
+        if ReadBool(mut r) {
+            return Expr.MethodCall(readBoxed(mut r), member, args)
+        }
+        return Expr.ModuleCall(object, member, args)
+    }
+    if tag == 10 {
+        var object Box<Expr> = readBoxed(mut r)
+        return Expr.Index(object, readBoxed(mut r))
+    }
+    if tag == 11 {
+        var text Box<Expr> = readBoxed(mut r)
+        return Expr.StringIndex(text, readBoxed(mut r))
+    }
+    if tag == 12 {
+        return Expr.AddressOf(readBoxed(mut r))
+    }
+    if tag == 13 {
+        return Expr.Deref(readBoxed(mut r))
+    }
+    if tag == 14 {
+        var object Box<Expr> = readBoxed(mut r)
+        return Expr.Field(object, ReadText(mut r))
+    }
+    if tag == 15 {
+        var params Vec<Param> = readParams(mut r)
+        var returnType string = ReadText(mut r)
+        return Expr.Function(params, returnType, readStmts(mut r))
+    }
+    if tag == 16 {
+        var name string = ReadText(mut r)
+        var fields Vec<FieldInit>
+        var count int = ReadInt(mut r)
+        var i int = 0
+        for i < count {
+            var fieldName string = ReadText(mut r)
+            fields.push(FieldInit{name: fieldName, value: readExpr(mut r)})
+            i += 1
+        }
+        return Expr.StructLit(name, fields)
+    }
+    if tag == 17 {
+        var operand Box<Expr> = readBoxed(mut r)
+        return Expr.Cast(operand, ReadText(mut r))
+    }
+    if tag == 18 {
+        var object Box<Expr> = readBoxed(mut r)
+        var low Box<Expr> = readOptional(mut r)
+        return Expr.Slice(object, low, readOptional(mut r))
+    }
+    if tag == 19 {
+        var mode int = ReadInt(mut r)
+        return Expr.ArgMode(mode, readBoxed(mut r))
+    }
+    return Expr.Array(readExprs(mut r))
+}
+
+func readConst(r mut Reader) -> ConstDecl {
+    var name string = ReadText(mut r)
+    var type string = ReadText(mut r)
+    var value Expr = readExpr(mut r)
+    var exported bool = ReadBool(mut r)
+    var line int = ReadInt(mut r)
+    var column int = ReadInt(mut r)
+    return ConstDecl{name: name, type: type, value: value, exported: exported, line: line, column: column,
+                     file: ReadText(mut r)}
+}
+
+func readConsts(r mut Reader) -> Vec<ConstDecl> {
+    var items Vec<ConstDecl>
+    var count int = ReadInt(mut r)
+    var i int = 0
+    for i < count {
+        items.push(readConst(mut r))
+        i += 1
+    }
+    return items
+}
+
+func readStmts(r mut Reader) -> Vec<Stmt> {
+    var items Vec<Stmt>
+    var count int = ReadInt(mut r)
+    var i int = 0
+    for i < count {
+        var line int = ReadInt(mut r)
+        var column int = ReadInt(mut r)
+        items.push(Stmt{node: readNode(mut r), line: line, column: column})
+        i += 1
+    }
+    return items
+}
+
+func readNode(r mut Reader) -> Node {
+    var tag int = ReadInt(mut r)
+    if tag == 0 {
+        var name string = ReadText(mut r)
+        var type string = ReadText(mut r)
+        return Node.VarDecl(name, type, readOptional(mut r))
+    }
+    if tag == 1 {
+        var name string = ReadText(mut r)
+        return Node.Assign(name, readExpr(mut r))
+    }
+    if tag == 2 {
+        var object Expr = readExpr(mut r)
+        var index Expr = readExpr(mut r)
+        var value Expr = readExpr(mut r)
+        return Node.ArrayAssign(object, index, value, ReadBool(mut r))
+    }
+    if tag == 3 {
+        var target Expr = readExpr(mut r)
+        return Node.PointerAssign(target, readExpr(mut r))
+    }
+    if tag == 4 {
+        var object Expr = readExpr(mut r)
+        var field string = ReadText(mut r)
+        return Node.FieldAssign(object, field, readExpr(mut r))
+    }
+    if tag == 5 {
+        var condition Expr = readExpr(mut r)
+        var thenBody Vec<Stmt> = readStmts(mut r)
+        var hasElse bool = ReadBool(mut r)
+        var elseBody Vec<Stmt>
+        if hasElse {
+            elseBody = readStmts(mut r)
+        }
+        return Node.If(condition, thenBody, hasElse, elseBody)
+    }
+    if tag == 6 {
+        var condition Box<Expr> = readOptional(mut r)
+        return Node.For(condition, readStmts(mut r))
+    }
+    if tag == 7 {
+        return Node.Return(readOptional(mut r))
+    }
+    if tag == 8 {
+        return Node.Expression(readExpr(mut r))
+    }
+    if tag == 9 {
+        return Node.Comptime(readStmts(mut r))
+    }
+    if tag == 10 {
+        return Node.Break
+    }
+    if tag == 11 {
+        return Node.Continue
+    }
+    if tag == 12 {
+        return Node.Const(readConst(mut r))
+    }
+    if tag == 13 {
+        var subject Expr = readExpr(mut r)
+        var arms Vec<Arm>
+        var count int = ReadInt(mut r)
+        var i int = 0
+        for i < count {
+            var patterns Vec<Expr> = readExprs(mut r)
+            var body Vec<Stmt> = readStmts(mut r)
+            var line int = ReadInt(mut r)
+            arms.push(Arm{patterns: patterns, body: body, line: line, column: ReadInt(mut r)})
+            i += 1
+        }
+        var hasElse bool = ReadBool(mut r)
+        var elseBody Vec<Stmt>
+        if hasElse {
+            elseBody = readStmts(mut r)
+        }
+        return Node.Match(subject, arms, hasElse, elseBody, ReadBool(mut r))
+    }
+    return Node.Unsafe(readStmts(mut r))
+}
+
+pub fn EmptyParam() -> Param {
+    return Param{name: "", type: "", isComptime: false, line: 0, column: 0, mode: 0}
+}
+
+func readFunction(r mut Reader) -> Function {
+    var f Function
+    f.name = ReadText(mut r)
+    f.receiver = EmptyParam()
+    if ReadBool(mut r) {
+        f.hasReceiver = true
+        f.receiver = readParam(mut r)
+    }
+    f.params = readParams(mut r)
+    f.returnType = ReadText(mut r)
+    f.body = readStmts(mut r)
+    f.exported = ReadBool(mut r)
+    f.unsafe = ReadBool(mut r)
+    f.extern = ReadBool(mut r)
+    f.line = ReadInt(mut r)
+    f.column = ReadInt(mut r)
+    f.module = ReadText(mut r)
+    f.file = ReadText(mut r)
+    return f
+}
+
+func readStruct(r mut Reader) -> StructDecl {
+    var decl StructDecl
+    decl.name = ReadText(mut r)
+    decl.typeParams = readTexts(mut r)
+    decl.fields = readParams(mut r)
+    decl.line = ReadInt(mut r)
+    decl.column = ReadInt(mut r)
+    decl.isEnum = ReadBool(mut r)
+    decl.exported = ReadBool(mut r)
+    decl.module = ReadText(mut r)
+    decl.file = ReadText(mut r)
+    return decl
+}
+
+func readEnum(r mut Reader) -> EnumDecl {
+    var decl EnumDecl
+    decl.name = ReadText(mut r)
+    decl.variants = readTexts(mut r)
+    var count int = ReadInt(mut r)
+    var i int = 0
+    for i < count {
+        decl.payloadSizes.push(ReadInt(mut r))
+        i += 1
+    }
+    decl.hasData = ReadBool(mut r)
+    decl.exported = ReadBool(mut r)
+    decl.line = ReadInt(mut r)
+    decl.column = ReadInt(mut r)
+    decl.file = ReadText(mut r)
+    return decl
+}
+
+pub fn ReadProgram(r mut Reader) -> Program {
+    var program Program
+    program.packageName = ReadText(mut r)
+    var count int = ReadInt(mut r)
+    var i int = 0
+    for i < count {
+        var path string = ReadText(mut r)
+        var hasAlias bool = ReadBool(mut r)
+        var alias string = ""
+        if hasAlias {
+            alias = ReadText(mut r)
+        }
+        program.imports.push(Import{path: path, hasAlias: hasAlias, alias: alias, module: ReadText(mut r)})
+        i += 1
+    }
+    count = ReadInt(mut r)
+    i = 0
+    for i < count {
+        program.functions.push(readFunction(mut r))
+        i += 1
+    }
+    count = ReadInt(mut r)
+    i = 0
+    for i < count {
+        program.structs.push(readStruct(mut r))
+        i += 1
+    }
+    count = ReadInt(mut r)
+    i = 0
+    for i < count {
+        program.enums.push(readEnum(mut r))
+        i += 1
+    }
+    program.consts = readConsts(mut r)
+    count = ReadInt(mut r)
+    i = 0
+    for i < count {
+        var name string = ReadText(mut r)
+        program.modules.push(Module{name: name, consts: readConsts(mut r)})
+        i += 1
+    }
+    return program
+}
+
+pub fn WriteInt(value int) -> string {
+    return "$(value) "
+}
+
+pub fn WriteBool(value bool) -> string {
+    if value {
+        return "1 "
+    }
+    return "0 "
+}
+
+pub fn WriteText(text string) -> string {
+    return "$(string.len(text)):" ++ text
+}
+
+func join(pieces Vec<string>, low int, high int) -> string {
+    if high - low == 0 {
+        return ""
+    }
+    if high - low == 1 {
+        return clone(pieces[low])
+    }
+    var middle int = (low + high) / 2
+    return join(pieces, low, middle) ++ join(pieces, middle, high)
+}
+
+pub fn WriteList(pieces Vec<string>) -> string {
+    return WriteInt(pieces.len) ++ join(pieces, 0, pieces.len)
+}
+
+func wTexts(items Vec<string>) -> string {
+    var pieces Vec<string>
+    var i int = 0
+    for i < items.len {
+        pieces.push(WriteText(items[i]))
+        i += 1
+    }
+    return WriteList(pieces)
+}
+
+func wParam(param Param) -> string {
+    return WriteText(param.name) ++ WriteText(param.type) ++ WriteBool(param.isComptime) ++ WriteInt(param.line) ++
+           WriteInt(param.column) ++ WriteInt(param.mode)
+}
+
+func wParams(params Vec<Param>) -> string {
+    var pieces Vec<string>
+    var i int = 0
+    for i < params.len {
+        pieces.push(wParam(params[i]))
+        i += 1
+    }
+    return WriteList(pieces)
+}
+
+func wExprs(items Vec<Expr>) -> string {
+    var pieces Vec<string>
+    var i int = 0
+    for i < items.len {
+        pieces.push(WriteExpr(items[i]))
+        i += 1
+    }
+    return WriteList(pieces)
+}
+
+func wOptional(value Box<Expr>) -> string {
+    if value.isEmpty {
+        return "0 "
+    }
+    return "1 " ++ WriteExpr(value.value)
+}
+
+func wPart(part Part) -> string {
+    if !part.isCode {
+        return "0 " ++ WriteText(part.text)
+    }
+    var out string = "1 " ++ WriteExpr(part.code.value)
+    if !part.hasSpec {
+        return out ++ "0 "
+    }
+    out = out ++ "1 "
+    if part.width < 0 {
+        out = out ++ "0 "
+    } else {
+        out = out ++ "1 " ++ WriteInt(part.width)
+    }
+    return out ++ WriteInt(part.format) ++ WriteInt(part.padding)
+}
+
+pub fn WriteExpr(e Expr) -> string {
+    match e {
+        Expr.Number(text) {
+            return "0 " ++ WriteText(text)
+        }
+        Expr.Float(text) {
+            return "1 " ++ WriteText(text)
+        }
+        Expr.Bool(value) {
+            return "2 " ++ WriteBool(value)
+        }
+        Expr.Str(text) {
+            return "3 " ++ WriteText(text)
+        }
+        Expr.Template(parts) {
+            var pieces Vec<string>
+            var i int = 0
+            for i < parts.len {
+                pieces.push(wPart(parts[i]))
+                i += 1
+            }
+            return "4 " ++ WriteList(pieces)
+        }
+        Expr.Ident(name) {
+            return "5 " ++ WriteText(name)
+        }
+        Expr.Binary(op, left, right) {
+            return "6 " ++ WriteInt(op) ++ WriteExpr(left.value) ++ WriteExpr(right.value)
+        }
+        Expr.Unary(op, operand) {
+            return "7 " ++ WriteInt(op) ++ WriteExpr(operand.value)
+        }
+        Expr.Call(name, args) {
+            return "8 " ++ WriteText(name) ++ wExprs(args)
+        }
+        Expr.ModuleCall(object, member, args) {
+            return "9 " ++ WriteText(object) ++ WriteText(member) ++ wExprs(args) ++ "0 "
+        }
+        Expr.MethodCall(receiver, member, args) {
+            return "9 " ++ WriteText("") ++ WriteText(member) ++ wExprs(args) ++ "1 " ++ WriteExpr(receiver.value)
+        }
+        Expr.Index(object, index) {
+            return "10 " ++ WriteExpr(object.value) ++ WriteExpr(index.value)
+        }
+        Expr.StringIndex(text, index) {
+            return "11 " ++ WriteExpr(text.value) ++ WriteExpr(index.value)
+        }
+        Expr.AddressOf(operand) {
+            return "12 " ++ WriteExpr(operand.value)
+        }
+        Expr.Deref(operand) {
+            return "13 " ++ WriteExpr(operand.value)
+        }
+        Expr.Field(object, field) {
+            return "14 " ++ WriteExpr(object.value) ++ WriteText(field)
+        }
+        Expr.Function(params, returnType, body) {
+            return "15 " ++ wParams(params) ++ WriteText(returnType) ++ wStmts(body)
+        }
+        Expr.StructLit(name, fields) {
+            var pieces Vec<string>
+            var i int = 0
+            for i < fields.len {
+                pieces.push(WriteText(fields[i].name) ++ WriteExpr(fields[i].value))
+                i += 1
+            }
+            return "16 " ++ WriteText(name) ++ WriteList(pieces)
+        }
+        Expr.Cast(operand, type) {
+            return "17 " ++ WriteExpr(operand.value) ++ WriteText(type)
+        }
+        Expr.Slice(object, low, high) {
+            return "18 " ++ WriteExpr(object.value) ++ wOptional(low) ++ wOptional(high)
+        }
+        Expr.ArgMode(mode, operand) {
+            return "19 " ++ WriteInt(mode) ++ WriteExpr(operand.value)
+        }
+        Expr.Array(elements) {
+            return "20 " ++ wExprs(elements)
+        }
+    }
+}
+
+func wConst(decl ConstDecl) -> string {
+    return WriteText(decl.name) ++ WriteText(decl.type) ++ WriteExpr(decl.value) ++ WriteBool(decl.exported) ++
+           WriteInt(decl.line) ++ WriteInt(decl.column) ++ WriteText(decl.file)
+}
+
+func wConsts(consts Vec<ConstDecl>) -> string {
+    var pieces Vec<string>
+    var i int = 0
+    for i < consts.len {
+        pieces.push(wConst(consts[i]))
+        i += 1
+    }
+    return WriteList(pieces)
+}
+
+func wStmts(stmts Vec<Stmt>) -> string {
+    var pieces Vec<string>
+    var i int = 0
+    for i < stmts.len {
+        pieces.push(wStmt(stmts[i]))
+        i += 1
+    }
+    return WriteList(pieces)
+}
+
+func wOptionalBlock(present bool, body Vec<Stmt>) -> string {
+    if !present {
+        return "0 "
+    }
+    return "1 " ++ wStmts(body)
+}
+
+func wNode(node Node) -> string {
+    match node {
+        Node.VarDecl(name, type, value) {
+            return "0 " ++ WriteText(name) ++ WriteText(type) ++ wOptional(value)
+        }
+        Node.Assign(name, value) {
+            return "1 " ++ WriteText(name) ++ WriteExpr(value)
+        }
+        Node.ArrayAssign(object, index, value, compound) {
+            return "2 " ++ WriteExpr(object) ++ WriteExpr(index) ++ WriteExpr(value) ++ WriteBool(compound)
+        }
+        Node.PointerAssign(target, value) {
+            return "3 " ++ WriteExpr(target) ++ WriteExpr(value)
+        }
+        Node.FieldAssign(object, field, value) {
+            return "4 " ++ WriteExpr(object) ++ WriteText(field) ++ WriteExpr(value)
+        }
+        Node.If(condition, thenBody, hasElse, elseBody) {
+            return "5 " ++ WriteExpr(condition) ++ wStmts(thenBody) ++ wOptionalBlock(hasElse, elseBody)
+        }
+        Node.For(condition, body) {
+            return "6 " ++ wOptional(condition) ++ wStmts(body)
+        }
+        Node.Return(value) {
+            return "7 " ++ wOptional(value)
+        }
+        Node.Expression(expr) {
+            return "8 " ++ WriteExpr(expr)
+        }
+        Node.Comptime(body) {
+            return "9 " ++ wStmts(body)
+        }
+        Node.Break {
+            return "10 "
+        }
+        Node.Continue {
+            return "11 "
+        }
+        Node.Const(decl) {
+            return "12 " ++ wConst(decl)
+        }
+        Node.Match(subject, arms, hasElse, elseBody, takes) {
+            var pieces Vec<string>
+            var i int = 0
+            for i < arms.len {
+                pieces.push(wExprs(arms[i].patterns) ++ wStmts(arms[i].body) ++ WriteInt(arms[i].line) ++
+                            WriteInt(arms[i].column))
+                i += 1
+            }
+            return "13 " ++ WriteExpr(subject) ++ WriteList(pieces) ++ wOptionalBlock(hasElse, elseBody) ++ WriteBool(takes)
+        }
+        Node.Unsafe(body) {
+            return "14 " ++ wStmts(body)
+        }
+    }
+}
+
+func wStmt(stmt Stmt) -> string {
+    return WriteInt(stmt.line) ++ WriteInt(stmt.column) ++ wNode(stmt.node)
+}
+
+func wFunction(f Function) -> string {
+    var receiver string = "0 "
+    if f.hasReceiver {
+        receiver = "1 " ++ wParam(f.receiver)
+    }
+    return WriteText(f.name) ++ receiver ++ wParams(f.params) ++ WriteText(f.returnType) ++ wStmts(f.body) ++
+           WriteBool(f.exported) ++ WriteBool(f.unsafe) ++ WriteBool(f.extern) ++ WriteInt(f.line) ++ WriteInt(f.column) ++
+           WriteText(f.module) ++ WriteText(f.file)
+}
+
+func wStruct(decl StructDecl) -> string {
+    return WriteText(decl.name) ++ wTexts(decl.typeParams) ++ wParams(decl.fields) ++ WriteInt(decl.line) ++
+           WriteInt(decl.column) ++ WriteBool(decl.isEnum) ++ WriteBool(decl.exported) ++ WriteText(decl.module) ++
+           WriteText(decl.file)
+}
+
+func wEnum(decl EnumDecl) -> string {
+    var sizes Vec<string>
+    var i int = 0
+    for i < decl.payloadSizes.len {
+        sizes.push(WriteInt(decl.payloadSizes[i]))
+        i += 1
+    }
+    return WriteText(decl.name) ++ wTexts(decl.variants) ++ WriteList(sizes) ++ WriteBool(decl.hasData) ++
+           WriteBool(decl.exported) ++ WriteInt(decl.line) ++ WriteInt(decl.column) ++ WriteText(decl.file)
+}
+
+pub fn WriteProgram(program Program) -> string {
+    var imports Vec<string>
+    var i int = 0
+    for i < program.imports.len {
+        var alias string = "0 "
+        if program.imports[i].hasAlias {
+            alias = "1 " ++ WriteText(program.imports[i].alias)
+        }
+        imports.push(WriteText(program.imports[i].path) ++ alias ++ WriteText(program.imports[i].module))
+        i += 1
+    }
+    var functions Vec<string>
+    i = 0
+    for i < program.functions.len {
+        functions.push(wFunction(program.functions[i]))
+        i += 1
+    }
+    var structs Vec<string>
+    i = 0
+    for i < program.structs.len {
+        structs.push(wStruct(program.structs[i]))
+        i += 1
+    }
+    var enums Vec<string>
+    i = 0
+    for i < program.enums.len {
+        enums.push(wEnum(program.enums[i]))
+        i += 1
+    }
+    var modules Vec<string>
+    i = 0
+    for i < program.modules.len {
+        modules.push(WriteText(program.modules[i].name) ++ wConsts(program.modules[i].consts))
+        i += 1
+    }
+    return WriteText(program.packageName) ++ WriteList(imports) ++ WriteList(functions) ++ WriteList(structs) ++
+           WriteList(enums) ++ wConsts(program.consts) ++ WriteList(modules)
+}

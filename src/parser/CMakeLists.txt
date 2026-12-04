@@ -25,14 +25,14 @@ else()
     COMMAND ${STAGE0_COMPILER} ${CMAKE_CURRENT_SOURCE_DIR}/parser.agn
             --backend=llvm -c --output=${CMAKE_CURRENT_BINARY_DIR}/parser_agn
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/parser.agn ${STAGE0_TARGET}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/parser.agn ${CMAKE_CURRENT_SOURCE_DIR}/tree/tree.agn ${STAGE0_TARGET}
     COMMENT "Self-hosting: compiling parser.agn with the stage 0 compiler"
     VERBATIM
   )
   add_custom_target(agn_parser_agn_obj DEPENDS ${PARSER_AGN_OBJ})
   set_source_files_properties(${PARSER_AGN_OBJ} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
 
-  add_library(agn_syntax STATIC syntax.cpp ${PARSER_AGN_OBJ})
+  add_library(agn_syntax STATIC syntax.cpp tree.cpp ${PARSER_AGN_OBJ})
   add_dependencies(agn_syntax agn_parser_agn_obj)
   target_include_directories(agn_syntax PUBLIC ${PROJECT_SOURCE_DIR}/include)
   target_link_libraries(agn_syntax PUBLIC agn_ast agn_misc agn_lexer)
