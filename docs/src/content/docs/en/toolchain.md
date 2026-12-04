@@ -64,7 +64,7 @@ cmake --build build -j$(nproc)
 
 Requires LLVM development files on the CMake search path, libgit2 with `pkg-config`, and a C++20 compiler. See [Getting Started](/en/getting-started/). The `windows` target also needs `clang`, `llvm-lib`, and `llvm-dlltool` at build time; if one of them is missing, CMake disables the target and says so.
 
-The build bootstraps itself. It first links `agnostic_stage0`, a compiler that uses the C++ lexer and parser in `old/`, compiles the self-hosted lexer `src/lexer/lexer.agn` and parser `src/parser/parser.agn` with it, and then links the final `agnostic` with them. `-DAGNOSTIC_BOOTSTRAP_COMPILER=<path>` compiles `lexer.agn` and `parser.agn` with an existing compiler instead of building stage 0. `-DAGNOSTIC_BOOTSTRAP=ON` builds only the compiler with the C++ lexer and parser, as `agnostic`.
+The build bootstraps itself. It first links `agnostic_stage0`, a compiler that uses the C++ lexer, parser, and name resolution in `old/`, compiles the self-hosted lexer `src/lexer/lexer.agn`, parser `src/parser/parser.agn`, and name resolution `src/parser/resolver.agn` with it, and then links the final `agnostic` with them. `-DAGNOSTIC_BOOTSTRAP_COMPILER=<path>` compiles these files with an existing compiler instead of building stage 0. `-DAGNOSTIC_BOOTSTRAP=ON` builds only the compiler with the C++ versions, as `agnostic`.
 
 ## Installing from a package
 

@@ -1,0 +1,1030 @@
+package main
+
+import "string"
+import "tree"
+
+const kindType = 1
+const kindFunction = 2
+const kindConst = 3
+
+struct Found {
+    ok bool
+    module string
+}
+
+struct Resolver {
+    symbols Map<string, int>
+    modules Map<string, bool>
+    errors Vec<string>
+    module string
+    file string
+    aliases Map<string, string>
+    typeParams Vec<string>
+    locals Map<string, int>
+    scopeNames Vec<string>
+    scopeStarts Vec<int>
+    line int
+    column int
+}
+
+struct Unit {
+    file string
+    program tree.Program
+}
+
+struct ModuleUnit {
+    id string
+    files Vec<Unit>
+}
+
+func byteAt(text string, at int) -> int {
+    var c Option<int> = string.charAt(text, at)
+    return c.value
+}
+
+func same(a string, b string) -> bool {
+    return string.compare(a, b) == 0
+}
+
+func isAlpha(c int) -> bool {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+func isAlnum(c int) -> bool {
+    return isAlpha(c) || (c >= 48 && c <= 57)
+}
+
+func find(text string, c int, from int) -> int {
+    var n int = string.len(text)
+    var i int = from
+    for i < n {
+        if byteAt(text, i) == c {
+            return i
+        }
+        i += 1
+    }
+    return 0 - 1
+}
+
+func qualify(module string, name string) -> string {
+    if string.len(module) == 0 {
+        return clone(name)
+    }
+    return module ++ "." ++ name
+}
+
+func lastSegment(path string) -> string {
+    var n int = string.len(path)
+    var i int = n - 1
+    for i >= 0 {
+        if byteAt(path, i) == 47 {
+            return string.substr(path, i + 1, n - i - 1)
+        }
+        i -= 1
+    }
+    return clone(path)
+}
+
+func isIntrinsicModule(id string) -> bool {
+    return same(id, "stdio") || same(id, "os") || same(id, "string")
+}
+
+func symbolKey(module string, name string) -> string {
+    return module ++ "\n" ++ name
+}
+
+func lookup(r Resolver, module string, name string) -> int {
+    var key string = symbolKey(module, name)
+    if !r.symbols.has(key) {
+        return 0
+    }
+    return r.symbols[key]
+}
+
+func kindOf(code int) -> int {
+    return code / 2
+}
+
+func exportedOf(code int) -> bool {
+    return code % 2 == 1
+}
+
+func declareSymbol(r mut Resolver, module string, name string, kind int, exported bool) {
+    var key string = symbolKey(module, name)
+    if r.symbols.has(key) {
+        return
+    }
+    var code int = kind * 2
+    if exported {
+        code += 1
+    }
+    r.symbols[key] = code
+}
+
+func declare(r mut Resolver, module string, program tree.Program) {
+    var i int = 0
+    for i < program.structs.len {
+        declareSymbol(mut r, module, program.structs[i].name, kindType, program.structs[i].exported)
+        i += 1
+    }
+    i = 0
+    for i < program.enums.len {
+        declareSymbol(mut r, module, program.enums[i].name, kindType, program.enums[i].exported)
+        i += 1
+    }
+    i = 0
+    for i < program.functions.len {
+        if !program.functions[i].hasReceiver {
+            declareSymbol(mut r, module, program.functions[i].name, kindFunction, program.functions[i].exported)
+        }
+        i += 1
+    }
+    i = 0
+    for i < program.consts.len {
+        declareSymbol(mut r, module, program.consts[i].name, kindConst, program.consts[i].exported)
+        i += 1
+    }
+}
+
+func at(r mut Resolver, line int, column int) {
+    r.line = line
+    r.column = column
+}
+
+func fail(r mut Resolver, message string) {
+    r.errors.push(tree.WriteText(message) ++ tree.WriteInt(r.line) ++ tree.WriteInt(r.column) ++ tree.WriteText(r.file))
+}
+
+func pushScope(r mut Resolver) {
+    r.scopeStarts.push(r.scopeNames.len)
+}
+
+func popScope(r mut Resolver) {
+    var start int = r.scopeStarts.pop()
+    for r.scopeNames.len > start {
+        var name string = r.scopeNames.pop()
+        r.locals[name] -= 1
+    }
+}
+
+func clearScopes(r mut Resolver) {
+    for r.scopeStarts.len > 0 {
+        popScope(mut r)
+    }
+}
+
+func insertLocal(r mut Resolver, name string) {
+    var i int = r.scopeStarts[r.scopeStarts.len - 1]
+    for i < r.scopeNames.len {
+        if same(r.scopeNames[i], name) {
+            return
+        }
+        i += 1
+    }
+    r.scopeNames.push(clone(name))
+    if r.locals.has(name) {
+        r.locals[name] += 1
+    } else {
+        r.locals[clone(name)] = 1
+    }
+}
+
+func isLocal(r Resolver, name string) -> bool {
+    return r.locals.has(name) && r.locals[name] > 0
+}
+
+func isTypeParam(r Resolver, name string) -> bool {
+    var i int = 0
+    for i < r.typeParams.len {
+        if same(r.typeParams[i], name) {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+func notFound() -> Found {
+    return Found{ok: false, module: ""}
+}
+
+func importedModule(r mut Resolver, name string) -> Found {
+    if isLocal(r, name) {
+        return notFound()
+    }
+    if r.aliases.has(name) {
+        return Found{ok: true, module: clone(r.aliases[name])}
+    }
+    if lookup(r, r.module, name) == 0 && string.len(name) > 0 && r.modules.has(name) {
+        fail(mut r, "module '" ++ name ++ "' is not imported, add: import \"" ++ name ++ "\"")
+    }
+    return notFound()
+}
+
+func requireVisible(r mut Resolver, module string, name string, code int) -> bool {
+    if exportedOf(code) {
+        return true
+    }
+    fail(mut r, "'" ++ name ++ "' in module '" ++ module ++ "' is private, declare it with 'pub'")
+    return false
+}
+
+func isBuiltin(name string) -> bool {
+    return same(name, "i64") || same(name, "i32") || same(name, "i8") || same(name, "u64") || same(name, "u32") ||
+           same(name, "u8") || same(name, "f64") || same(name, "bool") || same(name, "string") ||
+           same(name, "int") || same(name, "float") || same(name, "void") || same(name, "Box") ||
+           same(name, "Vec") || same(name, "Map") || same(name, "box") || same(name, "clone") ||
+           same(name, "replace") || same(name, "swap")
+}
+
+func belongsToMain(r Resolver, name string) -> bool {
+    return string.len(r.module) > 0 && lookup(r, "", name) != 0 && !isBuiltin(name)
+}
+
+func ownName(r mut Resolver, name string) -> string {
+    var own int = lookup(r, r.module, name)
+    if own != 0 && kindOf(own) != kindConst {
+        return qualify(r.module, name)
+    }
+    if own == 0 && belongsToMain(r, name) {
+        fail(mut r, "'" ++ name ++ "' is not declared in module '" ++ r.module ++ "'")
+    }
+    return clone(name)
+}
+
+func typeName(r mut Resolver, name string) -> string {
+    var dot int = find(name, 46, 0)
+    if dot < 0 {
+        if same(name, "func") || same(name, "type") || isTypeParam(r, name) {
+            return clone(name)
+        }
+        var own int = lookup(r, r.module, name)
+        if own != 0 && kindOf(own) == kindType {
+            return qualify(r.module, name)
+        }
+        if own == 0 && belongsToMain(r, name) {
+            fail(mut r, "type '" ++ name ++ "' is not declared in module '" ++ r.module ++ "'")
+        }
+        return clone(name)
+    }
+    var alias string = string.substr(name, 0, dot)
+    var member string = string.substr(name, dot + 1, string.len(name) - dot - 1)
+    if !r.aliases.has(alias) {
+        fail(mut r, "unknown type '" ++ name ++ "', '" ++ alias ++ "' is not an imported module")
+        return member
+    }
+    var module string = clone(r.aliases[alias])
+    var symbol int = lookup(r, module, member)
+    if symbol == 0 || kindOf(symbol) != kindType {
+        fail(mut r, "module '" ++ module ++ "' has no type '" ++ member ++ "'")
+        return member
+    }
+    requireVisible(mut r, module, member, symbol)
+    return qualify(module, member)
+}
+
+func resolveType(r mut Resolver, text string) -> string {
+    var out string = ""
+    var n int = string.len(text)
+    var i int = 0
+    var brackets int = 0
+    for i < n {
+        var c int = byteAt(text, i)
+        if !isAlpha(c) && c != 95 {
+            if c == 91 {
+                brackets += 1
+            }
+            if c == 93 {
+                brackets -= 1
+            }
+            out = out ++ string.substr(text, i, 1)
+            i += 1
+            continue
+        }
+        var start int = i
+        for i < n && (isAlnum(byteAt(text, i)) || byteAt(text, i) == 95 || byteAt(text, i) == 46) {
+            i += 1
+        }
+        var name string = string.substr(text, start, i - start)
+        if brackets > 0 {
+            out = out ++ name
+        } else {
+            out = out ++ typeName(mut r, name)
+        }
+    }
+    return out
+}
+
+func resolveBox(r mut Resolver, value own Box<tree.Expr>) -> Box<tree.Expr> {
+    var inner Box<tree.Expr> = value
+    if inner.isEmpty {
+        return inner
+    }
+    return box(resolveExpr(mut r, tree.Take(mut inner)))
+}
+
+func resolveExprs(r mut Resolver, items own Vec<tree.Expr>) -> Vec<tree.Expr> {
+    var list Vec<tree.Expr> = items
+    var out Vec<tree.Expr>
+    for list.len > 0 {
+        out.push(resolveExpr(mut r, list.remove(0)))
+    }
+    return out
+}
+
+func fieldAccess(r mut Resolver, object own Box<tree.Expr>, field own string) -> tree.Expr {
+    var target Box<tree.Expr> = object
+    var found Found = notFound()
+    match target.value {
+        tree.Expr.Ident(name) {
+            found = importedModule(mut r, name)
+        }
+        else {
+        }
+    }
+    if !found.ok {
+        return tree.Expr.Field(resolveBox(mut r, own target), field)
+    }
+    var symbol int = lookup(r, found.module, field)
+    if symbol != 0 && !requireVisible(mut r, found.module, field, symbol) {
+        return tree.Expr.Field(target, field)
+    }
+    if symbol != 0 && kindOf(symbol) != kindConst {
+        return tree.Expr.Ident(qualify(found.module, field))
+    }
+    if symbol == 0 {
+        fail(mut r, "module '" ++ found.module ++ "' has no constant '" ++ field ++ "'")
+    }
+    return tree.Expr.Field(box(tree.Expr.Ident(clone(found.module))), field)
+}
+
+func receiverCall(r mut Resolver, receiver own Box<tree.Expr>, member own string, args own Vec<tree.Expr>) -> tree.Expr {
+    var resolvedArgs Vec<tree.Expr> = resolveExprs(mut r, own args)
+    var resolved Box<tree.Expr> = resolveBox(mut r, own receiver)
+    var moduleName string = ""
+    match resolved.value {
+        tree.Expr.Ident(name) {
+            if find(name, 46, 0) >= 0 && !isLocal(r, name) {
+                moduleName = clone(name)
+            }
+        }
+        else {
+        }
+    }
+    if string.len(moduleName) > 0 {
+        return tree.Expr.ModuleCall(moduleName, member, resolvedArgs)
+    }
+    return tree.Expr.MethodCall(resolved, member, resolvedArgs)
+}
+
+func moduleCall(r mut Resolver, object own string, member own string, args own Vec<tree.Expr>) -> tree.Expr {
+    var resolvedArgs Vec<tree.Expr> = resolveExprs(mut r, own args)
+    if isLocal(r, object) {
+        return tree.Expr.ModuleCall(object, member, resolvedArgs)
+    }
+    var found Found = importedModule(mut r, object)
+    if !found.ok {
+        return tree.Expr.ModuleCall(ownName(mut r, object), member, resolvedArgs)
+    }
+    var symbol int = lookup(r, found.module, member)
+    if symbol == 0 {
+        return tree.Expr.ModuleCall(clone(found.module), member, resolvedArgs)
+    }
+    if !requireVisible(mut r, found.module, member, symbol) {
+        return tree.Expr.ModuleCall(clone(found.module), member, resolvedArgs)
+    }
+    if kindOf(symbol) == kindFunction && !isIntrinsicModule(found.module) {
+        return tree.Expr.Call(qualify(found.module, member), resolvedArgs)
+    }
+    return tree.Expr.ModuleCall(clone(found.module), member, resolvedArgs)
+}
+
+func directCall(r mut Resolver, function own string, args own Vec<tree.Expr>) -> tree.Expr {
+    var resolvedArgs Vec<tree.Expr> = resolveExprs(mut r, own args)
+    if isLocal(r, function) {
+        return tree.Expr.Call(function, resolvedArgs)
+    }
+    var own int = lookup(r, r.module, function)
+    if own != 0 && kindOf(own) == kindFunction && isIntrinsicModule(r.module) {
+        return tree.Expr.ModuleCall(clone(r.module), function, resolvedArgs)
+    }
+    return tree.Expr.Call(ownName(mut r, function), resolvedArgs)
+}
+
+func resolveParams(r mut Resolver, params own Vec<tree.Param>, setPosition bool) -> Vec<tree.Param> {
+    var list Vec<tree.Param> = params
+    var out Vec<tree.Param>
+    for list.len > 0 {
+        var param tree.Param = list.remove(0)
+        if setPosition {
+            at(mut r, param.line, param.column)
+        }
+        var type string = resolveType(mut r, param.type)
+        param.type = type
+        insertLocal(mut r, param.name)
+        out.push(param)
+    }
+    return out
+}
+
+func resolveExpr(r mut Resolver, e own tree.Expr) -> tree.Expr {
+    match own e {
+        tree.Expr.Field(object, field) {
+            return fieldAccess(mut r, own object, own field)
+        }
+        tree.Expr.MethodCall(receiver, member, args) {
+            return receiverCall(mut r, own receiver, own member, own args)
+        }
+        tree.Expr.ModuleCall(object, member, args) {
+            return moduleCall(mut r, own object, own member, own args)
+        }
+        tree.Expr.Call(function, args) {
+            return directCall(mut r, own function, own args)
+        }
+        tree.Expr.Ident(name) {
+            if isLocal(r, name) {
+                return tree.Expr.Ident(name)
+            }
+            if find(name, 60, 0) >= 0 {
+                return tree.Expr.Ident(resolveType(mut r, name))
+            }
+            return tree.Expr.Ident(ownName(mut r, name))
+        }
+        tree.Expr.Template(parts) {
+            var list Vec<tree.Part> = parts
+            var out Vec<tree.Part>
+            for list.len > 0 {
+                var part tree.Part = list.remove(0)
+                if part.isCode {
+                    part.code = box(resolveExpr(mut r, tree.Take(mut part.code)))
+                }
+                out.push(part)
+            }
+            return tree.Expr.Template(out)
+        }
+        tree.Expr.Binary(op, left, right) {
+            var resolvedLeft Box<tree.Expr> = resolveBox(mut r, own left)
+            return tree.Expr.Binary(op, resolvedLeft, resolveBox(mut r, own right))
+        }
+        tree.Expr.Unary(op, operand) {
+            return tree.Expr.Unary(op, resolveBox(mut r, own operand))
+        }
+        tree.Expr.Index(object, index) {
+            var resolvedObject Box<tree.Expr> = resolveBox(mut r, own object)
+            return tree.Expr.Index(resolvedObject, resolveBox(mut r, own index))
+        }
+        tree.Expr.Array(elements) {
+            return tree.Expr.Array(resolveExprs(mut r, own elements))
+        }
+        tree.Expr.StringIndex(text, index) {
+            var resolvedText Box<tree.Expr> = resolveBox(mut r, own text)
+            return tree.Expr.StringIndex(resolvedText, resolveBox(mut r, own index))
+        }
+        tree.Expr.AddressOf(operand) {
+            return tree.Expr.AddressOf(resolveBox(mut r, own operand))
+        }
+        tree.Expr.Deref(operand) {
+            return tree.Expr.Deref(resolveBox(mut r, own operand))
+        }
+        tree.Expr.Cast(operand, type) {
+            var resolvedOperand Box<tree.Expr> = resolveBox(mut r, own operand)
+            return tree.Expr.Cast(resolvedOperand, resolveType(mut r, type))
+        }
+        tree.Expr.Slice(object, low, high) {
+            var resolvedObject Box<tree.Expr> = resolveBox(mut r, own object)
+            var resolvedLow Box<tree.Expr> = resolveBox(mut r, own low)
+            return tree.Expr.Slice(resolvedObject, resolvedLow, resolveBox(mut r, own high))
+        }
+        tree.Expr.ArgMode(mode, operand) {
+            return tree.Expr.ArgMode(mode, resolveBox(mut r, own operand))
+        }
+        tree.Expr.Function(params, returnType, body) {
+            pushScope(mut r)
+            var resolvedParams Vec<tree.Param> = resolveParams(mut r, own params, false)
+            var resolvedReturn string = resolveType(mut r, returnType)
+            var resolvedBody Vec<tree.Stmt> = resolveBlock(mut r, own body)
+            popScope(mut r)
+            return tree.Expr.Function(resolvedParams, resolvedReturn, resolvedBody)
+        }
+        tree.Expr.StructLit(name, fields) {
+            var resolvedName string = resolveType(mut r, name)
+            var list Vec<tree.FieldInit> = fields
+            var out Vec<tree.FieldInit>
+            for list.len > 0 {
+                var field tree.FieldInit = list.remove(0)
+                var value tree.Expr = replace(mut field.value, tree.Placeholder())
+                field.value = resolveExpr(mut r, own value)
+                out.push(field)
+            }
+            return tree.Expr.StructLit(resolvedName, out)
+        }
+        tree.Expr.Number(text) {
+            return tree.Expr.Number(text)
+        }
+        tree.Expr.Float(text) {
+            return tree.Expr.Float(text)
+        }
+        tree.Expr.Bool(value) {
+            return tree.Expr.Bool(value)
+        }
+        tree.Expr.Str(text) {
+            return tree.Expr.Str(text)
+        }
+    }
+}
+
+func collectBindings(args Vec<tree.Expr>, bound mut Vec<string>) {
+    var i int = 0
+    for i < args.len {
+        match args[i] {
+            tree.Expr.Ident(name) {
+                bound.push(clone(name))
+            }
+            else {
+            }
+        }
+        i += 1
+    }
+}
+
+func restoreArgs(resolved own tree.Expr, args own Vec<tree.Expr>) -> tree.Expr {
+    match own resolved {
+        tree.Expr.ModuleCall(object, member, empty) {
+            return tree.Expr.ModuleCall(object, member, args)
+        }
+        tree.Expr.MethodCall(receiver, member, empty) {
+            return tree.Expr.MethodCall(receiver, member, args)
+        }
+        else {
+            return tree.Placeholder()
+        }
+    }
+}
+
+func isCall(e tree.Expr) -> bool {
+    match e {
+        tree.Expr.ModuleCall(object, member, args) {
+            return true
+        }
+        tree.Expr.MethodCall(receiver, member, args) {
+            return true
+        }
+        else {
+            return false
+        }
+    }
+}
+
+func matchPattern(r mut Resolver, pattern own tree.Expr, bound mut Vec<string>) -> tree.Expr {
+    if !isCall(pattern) {
+        return resolveExpr(mut r, own pattern)
+    }
+    var empty Vec<tree.Expr>
+    match own pattern {
+        tree.Expr.ModuleCall(object, member, args) {
+            var resolved tree.Expr = resolveExpr(mut r, tree.Expr.ModuleCall(object, member, empty))
+            collectBindings(args, mut bound)
+            if isCall(resolved) {
+                return restoreArgs(own resolved, own args)
+            }
+            return resolved
+        }
+        tree.Expr.MethodCall(receiver, member, args) {
+            var resolved tree.Expr = resolveExpr(mut r, tree.Expr.MethodCall(receiver, member, empty))
+            collectBindings(args, mut bound)
+            if isCall(resolved) {
+                return restoreArgs(own resolved, own args)
+            }
+            return resolved
+        }
+        else {
+            return tree.Placeholder()
+        }
+    }
+}
+
+func resolveBlock(r mut Resolver, body own Vec<tree.Stmt>) -> Vec<tree.Stmt> {
+    pushScope(mut r)
+    var out Vec<tree.Stmt> = resolveStmts(mut r, own body)
+    popScope(mut r)
+    return out
+}
+
+func resolveStmts(r mut Resolver, body own Vec<tree.Stmt>) -> Vec<tree.Stmt> {
+    var list Vec<tree.Stmt> = body
+    var out Vec<tree.Stmt>
+    for list.len > 0 {
+        out.push(resolveStmt(mut r, list.remove(0)))
+    }
+    return out
+}
+
+func resolveStmt(r mut Resolver, s own tree.Stmt) -> tree.Stmt {
+    var stmt tree.Stmt = s
+    if stmt.line != 0 {
+        at(mut r, stmt.line, stmt.column)
+    }
+    var node tree.Node = replace(mut stmt.node, tree.Node.Break)
+    stmt.node = resolveNode(mut r, own node)
+    return stmt
+}
+
+func resolveConst(r mut Resolver, decl own tree.ConstDecl) -> tree.ConstDecl {
+    var c tree.ConstDecl = decl
+    var type string = resolveType(mut r, c.type)
+    c.type = type
+    var value tree.Expr = replace(mut c.value, tree.Placeholder())
+    c.value = resolveExpr(mut r, own value)
+    return c
+}
+
+func resolveNode(r mut Resolver, node own tree.Node) -> tree.Node {
+    match own node {
+        tree.Node.VarDecl(name, type, value) {
+            var resolvedType string = resolveType(mut r, type)
+            var resolvedValue Box<tree.Expr> = resolveBox(mut r, own value)
+            insertLocal(mut r, name)
+            return tree.Node.VarDecl(name, resolvedType, resolvedValue)
+        }
+        tree.Node.Const(decl) {
+            var resolved tree.ConstDecl = resolveConst(mut r, own decl)
+            insertLocal(mut r, resolved.name)
+            return tree.Node.Const(resolved)
+        }
+        tree.Node.Assign(name, value) {
+            return tree.Node.Assign(name, resolveExpr(mut r, own value))
+        }
+        tree.Node.ArrayAssign(object, index, value, compound) {
+            var resolvedObject tree.Expr = resolveExpr(mut r, own object)
+            var resolvedIndex tree.Expr = resolveExpr(mut r, own index)
+            return tree.Node.ArrayAssign(resolvedObject, resolvedIndex, resolveExpr(mut r, own value), compound)
+        }
+        tree.Node.PointerAssign(target, value) {
+            var resolvedTarget tree.Expr = resolveExpr(mut r, own target)
+            return tree.Node.PointerAssign(resolvedTarget, resolveExpr(mut r, own value))
+        }
+        tree.Node.FieldAssign(object, field, value) {
+            var resolvedObject tree.Expr = resolveExpr(mut r, own object)
+            return tree.Node.FieldAssign(resolvedObject, field, resolveExpr(mut r, own value))
+        }
+        tree.Node.If(condition, thenBody, hasElse, elseBody) {
+            var resolvedCondition tree.Expr = resolveExpr(mut r, own condition)
+            var resolvedThen Vec<tree.Stmt> = resolveBlock(mut r, own thenBody)
+            if hasElse {
+                return tree.Node.If(resolvedCondition, resolvedThen, true, resolveBlock(mut r, own elseBody))
+            }
+            return tree.Node.If(resolvedCondition, resolvedThen, false, elseBody)
+        }
+        tree.Node.For(condition, body) {
+            var resolvedCondition Box<tree.Expr> = resolveBox(mut r, own condition)
+            return tree.Node.For(resolvedCondition, resolveBlock(mut r, own body))
+        }
+        tree.Node.Return(value) {
+            return tree.Node.Return(resolveBox(mut r, own value))
+        }
+        tree.Node.Expression(expr) {
+            return tree.Node.Expression(resolveExpr(mut r, own expr))
+        }
+        tree.Node.Comptime(body) {
+            return tree.Node.Comptime(resolveStmts(mut r, own body))
+        }
+        tree.Node.Unsafe(body) {
+            return tree.Node.Unsafe(resolveBlock(mut r, own body))
+        }
+        tree.Node.Match(subject, arms, hasElse, elseBody, takes) {
+            var resolvedSubject tree.Expr = resolveExpr(mut r, own subject)
+            var list Vec<tree.Arm> = arms
+            var out Vec<tree.Arm>
+            for list.len > 0 {
+                var arm tree.Arm = list.remove(0)
+                at(mut r, arm.line, arm.column)
+                var bound Vec<string>
+                var patterns Vec<tree.Expr>
+                for arm.patterns.len > 0 {
+                    patterns.push(matchPattern(mut r, arm.patterns.remove(0), mut bound))
+                }
+                arm.patterns = patterns
+                pushScope(mut r)
+                var i int = 0
+                for i < bound.len {
+                    insertLocal(mut r, bound[i])
+                    i += 1
+                }
+                var body Vec<tree.Stmt> = replace(mut arm.body, empty())
+                arm.body = resolveBlock(mut r, own body)
+                popScope(mut r)
+                out.push(arm)
+            }
+            if hasElse {
+                return tree.Node.Match(resolvedSubject, out, true, resolveBlock(mut r, own elseBody), takes)
+            }
+            return tree.Node.Match(resolvedSubject, out, false, elseBody, takes)
+        }
+        tree.Node.Break {
+            return tree.Node.Break
+        }
+        tree.Node.Continue {
+            return tree.Node.Continue
+        }
+    }
+}
+
+func empty() -> Vec<tree.Stmt> {
+    var body Vec<tree.Stmt>
+    return body
+}
+
+func resolveFunction(r mut Resolver, function own tree.Function) -> tree.Function {
+    var f tree.Function = function
+    at(mut r, f.line, f.column)
+    r.typeParams.clear()
+    var i int = 0
+    for i < f.params.len {
+        if f.params[i].isComptime && same(f.params[i].type, "type") {
+            r.typeParams.push(clone(f.params[i].name))
+        }
+        i += 1
+    }
+    clearScopes(mut r)
+    pushScope(mut r)
+    if f.hasReceiver {
+        at(mut r, f.receiver.line, f.receiver.column)
+        var receiverType string = resolveType(mut r, f.receiver.type)
+        f.receiver.type = clone(receiverType)
+        var cut int = find(receiverType, 60, 0)
+        var base string = clone(receiverType)
+        if cut >= 0 {
+            base = string.substr(receiverType, 0, cut)
+        }
+        var own bool = false
+        if string.len(r.module) == 0 {
+            own = find(base, 46, 0) < 0
+        } else {
+            own = string.startsWith(base, r.module ++ ".") && find(base, 46, string.len(r.module) + 1) < 0
+        }
+        if !own {
+            fail(mut r, "a method must be declared in the module of its type, not on '" ++ base ++ "'")
+        }
+        insertLocal(mut r, f.receiver.name)
+    }
+    var params Vec<tree.Param> = replace(mut f.params, emptyParams())
+    f.params = resolveParams(mut r, own params, true)
+    at(mut r, f.line, f.column)
+    var returnType string = resolveType(mut r, f.returnType)
+    f.returnType = returnType
+    var body Vec<tree.Stmt> = replace(mut f.body, empty())
+    f.body = resolveBlock(mut r, own body)
+    clearScopes(mut r)
+    r.typeParams.clear()
+    if !f.hasReceiver {
+        var name string = qualify(r.module, f.name)
+        f.name = name
+    }
+    f.module = clone(r.module)
+    f.file = clone(r.file)
+    return f
+}
+
+func emptyParams() -> Vec<tree.Param> {
+    var params Vec<tree.Param>
+    return params
+}
+
+func resolveUnit(r mut Resolver, module string, file string, source own tree.Program) -> tree.Program {
+    var program tree.Program = source
+    r.module = clone(module)
+    r.file = clone(file)
+    r.aliases.clear()
+    at(mut r, 0, 0)
+    var i int = 0
+    for i < program.imports.len {
+        var alias string = ""
+        if program.imports[i].hasAlias {
+            alias = clone(program.imports[i].alias)
+        } else {
+            alias = lastSegment(program.imports[i].path)
+        }
+        if r.aliases.has(alias) {
+            if !same(r.aliases[alias], program.imports[i].module) {
+                fail(mut r, "two imports are named '" ++ alias ++ "', rename one with 'import \"path\" as name'")
+            }
+        } else {
+            r.aliases[alias] = clone(program.imports[i].module)
+        }
+        i += 1
+    }
+
+    var consts Vec<tree.ConstDecl>
+    for program.consts.len > 0 {
+        var decl tree.ConstDecl = program.consts.remove(0)
+        at(mut r, decl.line, decl.column)
+        var resolved tree.ConstDecl = resolveConst(mut r, own decl)
+        resolved.file = clone(file)
+        consts.push(resolved)
+    }
+    program.consts = consts
+
+    i = 0
+    for i < program.structs.len {
+        r.typeParams.clear()
+        var k int = 0
+        for k < program.structs[i].typeParams.len {
+            r.typeParams.push(clone(program.structs[i].typeParams[k]))
+            k += 1
+        }
+        k = 0
+        for k < program.structs[i].fields.len {
+            at(mut r, program.structs[i].fields[k].line, program.structs[i].fields[k].column)
+            var type string = resolveType(mut r, program.structs[i].fields[k].type)
+            program.structs[i].fields[k].type = type
+            k += 1
+        }
+        r.typeParams.clear()
+        var name string = qualify(module, program.structs[i].name)
+        program.structs[i].name = name
+        program.structs[i].module = clone(module)
+        program.structs[i].file = clone(file)
+        i += 1
+    }
+
+    i = 0
+    for i < program.enums.len {
+        var name string = qualify(module, program.enums[i].name)
+        program.enums[i].name = name
+        program.enums[i].file = clone(file)
+        i += 1
+    }
+
+    var functions Vec<tree.Function>
+    for program.functions.len > 0 {
+        functions.push(resolveFunction(mut r, program.functions.remove(0)))
+    }
+    program.functions = functions
+    return program
+}
+
+func collectNames(e tree.Expr, names mut Vec<string>) {
+    match e {
+        tree.Expr.Ident(name) {
+            names.push(clone(name))
+        }
+        tree.Expr.Binary(op, left, right) {
+            collectNames(left.value, mut names)
+            collectNames(right.value, mut names)
+        }
+        tree.Expr.Unary(op, operand) {
+            collectNames(operand.value, mut names)
+        }
+        tree.Expr.Cast(operand, type) {
+            collectNames(operand.value, mut names)
+        }
+        else {
+        }
+    }
+}
+
+func visitConst(consts Vec<tree.ConstDecl>, byName Map<string, int>, index int, visited mut Vec<bool>,
+                order mut Vec<int>) {
+    if visited[index] {
+        return
+    }
+    visited[index] = true
+    var names Vec<string>
+    collectNames(consts[index].value, mut names)
+    var i int = 0
+    for i < names.len {
+        if byName.has(names[i]) {
+            visitConst(consts, byName, byName[names[i]], mut visited, mut order)
+        }
+        i += 1
+    }
+    order.push(index)
+}
+
+func orderConstants(consts own Vec<tree.ConstDecl>) -> Vec<tree.ConstDecl> {
+    var list Vec<tree.ConstDecl> = consts
+    var byName Map<string, int>
+    var visited Vec<bool>
+    var i int = 0
+    for i < list.len {
+        if !byName.has(list[i].name) {
+            byName[clone(list[i].name)] = i
+        }
+        visited.push(false)
+        i += 1
+    }
+    var order Vec<int>
+    i = 0
+    for i < list.len {
+        visitConst(list, byName, i, mut visited, mut order)
+        i += 1
+    }
+    var slots Vec<tree.ConstDecl>
+    i = 0
+    for i < order.len {
+        var empty tree.ConstDecl = tree.ConstDecl{name: "", type: "", value: tree.Placeholder(), exported: false,
+                                                  line: 0, column: 0, file: ""}
+        slots.push(replace(mut list[order[i]], empty))
+        i += 1
+    }
+    return slots
+}
+
+func readUnits(reader mut tree.Reader) -> Vec<Unit> {
+    var units Vec<Unit>
+    var count int = tree.ReadInt(mut reader)
+    var i int = 0
+    for i < count {
+        var file string = tree.ReadText(mut reader)
+        units.push(Unit{file: file, program: tree.ReadProgram(mut reader)})
+        i += 1
+    }
+    return units
+}
+
+func newResolver() -> Resolver {
+    var r Resolver
+    return r
+}
+
+pub fn ResolveModules(input string) -> string {
+    var reader tree.Reader = tree.Reader{text: clone(input), pos: 0}
+    var main Vec<Unit> = readUnits(mut reader)
+    var modules Vec<ModuleUnit>
+    var count int = tree.ReadInt(mut reader)
+    var i int = 0
+    for i < count {
+        var id string = tree.ReadText(mut reader)
+        modules.push(ModuleUnit{id: id, files: readUnits(mut reader)})
+        i += 1
+    }
+
+    var r Resolver = newResolver()
+    r.modules[""] = true
+    i = 0
+    for i < main.len {
+        declare(mut r, "", main[i].program)
+        i += 1
+    }
+    i = 0
+    for i < modules.len {
+        r.modules[clone(modules[i].id)] = true
+        var k int = 0
+        for k < modules[i].files.len {
+            declare(mut r, modules[i].id, modules[i].files[k].program)
+            k += 1
+        }
+        i += 1
+    }
+
+    var result tree.Program
+    result.packageName = "main"
+    for modules.len > 0 {
+        var module ModuleUnit = modules.remove(0)
+        var loaded tree.Module = tree.Module{name: clone(module.id), consts: emptyConsts()}
+        for module.files.len > 0 {
+            var unit Unit = module.files.remove(0)
+            var program tree.Program = resolveUnit(mut r, module.id, unit.file, replace(mut unit.program, emptyProgram()))
+            appendProgram(mut result, mut program)
+            for program.consts.len > 0 {
+                loaded.consts.push(program.consts.remove(0))
+            }
+        }
+        var consts Vec<tree.ConstDecl> = replace(mut loaded.consts, emptyConsts())
+        loaded.consts = orderConstants(own consts)
+        result.modules.push(loaded)
+    }
+    for main.len > 0 {
+        var unit Unit = main.remove(0)
+        var program tree.Program = resolveUnit(mut r, "", unit.file, replace(mut unit.program, emptyProgram()))
+        appendProgram(mut result, mut program)
+        for program.consts.len > 0 {
+            result.consts.push(program.consts.remove(0))
+        }
+    }
+    var consts Vec<tree.ConstDecl> = replace(mut result.consts, emptyConsts())
+    result.consts = orderConstants(own consts)
+    return tree.WriteList(r.errors) ++ tree.WriteProgram(result)
+}
+
+func emptyConsts() -> Vec<tree.ConstDecl> {
+    var consts Vec<tree.ConstDecl>
+    return consts
+}
+
+func appendProgram(result mut tree.Program, program mut tree.Program) {
+    for program.structs.len > 0 {
+        result.structs.push(program.structs.remove(0))
+    }
+    for program.enums.len > 0 {
+        result.enums.push(program.enums.remove(0))
+    }
+    for program.functions.len > 0 {
+        result.functions.push(program.functions.remove(0))
+    }
+}
+
+func emptyProgram() -> tree.Program {
+    var program tree.Program
+    return program
+}

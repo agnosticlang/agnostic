@@ -20,8 +20,6 @@ struct ModuleUnit {
     std::vector<SourceUnit> files;
 };
 
-bool isIntrinsicModule(const std::string& id);
-
 std::vector<TypeError> resolveModules(std::vector<SourceUnit>& main, std::vector<ModuleUnit>& modules,
                                       ast::Program& result);
 
