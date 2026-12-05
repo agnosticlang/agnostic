@@ -360,6 +360,11 @@ for backend in llvm gcc; do
 done
 expect_windows_run map "scripts/testdata/map_test.agn" "$map_output"
 
+comptime_values_output="$(printf 'true\nfalse\ntrue\n0.750000 -1.125000\n4294967949')"
+for backend in llvm gcc; do
+    expect_limited_run comptime_values "scripts/testdata/comptime_values_test.agn" "$comptime_values_output" "$backend" 8192
+done
+
 logic_output="$(printf 'false\ntrue\nfalse\ntrue\n2\n27000')"
 for backend in llvm gcc; do
     expect_limited_run logic "scripts/testdata/logic_test.agn" "$logic_output" "$backend" 8192

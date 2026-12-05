@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "stdio"
+
+const NEGATIVE_ZERO = -0.0
+const SUM = fib(15) + (300 as u8) as int + (-1 as u32) as int
+
+func fib(n int) -> int {
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+func signBit(x f64) -> bool {
+    var value f64 = x
+    var bits u64 = 0
+    unsafe {
+        bits = *(&value as *u64)
+    }
+    return (bits >> 63) != 0
+}
+
+func negative(comptime k f64) -> bool {
+    return signBit(k)
+}
+
+func half(comptime k f64) -> f64 {
+    return k / 2.0
+}
+
+func main() {
+    stdio.PrintlnBool(negative(-0.0))
+    stdio.PrintlnBool(negative(0.0))
+    stdio.PrintlnBool(signBit(NEGATIVE_ZERO))
+    stdio.PrintlnStr("$(half(1.5)) $(half(-2.25))")
+    stdio.Println(SUM)
+}
