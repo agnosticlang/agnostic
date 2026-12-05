@@ -589,6 +589,8 @@ void writeEnum(std::string& out, const ast::EnumDecl& decl) {
 
 } // namespace
 
+void writeExpr(std::string& out, const ast::Expression& e) { writeExpression(out, e); }
+
 void writeProgram(std::string& out, const ast::Program& program) {
     writeText(out, program.package);
     writeList(out, program.imports, [](std::string& to, const ast::Import& entry) {

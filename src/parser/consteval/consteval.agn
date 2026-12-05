@@ -1,0 +1,717 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package consteval
+
+import "string"
+import "tree"
+
+pub const I64 = 0
+pub const F64 = 1
+pub const BOOL = 2
+pub const STRING = 3
+pub const VOID = 4
+
+const NORMAL = 0
+const RETURN = 1
+const BREAK = 2
+const CONTINUE = 3
+
+pub struct Value {
+    kind int
+    i int
+    f f64
+    b bool
+    s string
+}
+
+pub struct Maybe {
+    ok bool
+    value Value
+}
+
+struct Outcome {
+    flow int
+    hasValue bool
+    value Value
+}
+
+pub struct Evaluator {
+    os string
+    arch string
+    scopes Vec<Map<string, Value>>
+    error string
+    steps int
+}
+
+pub fn New(os string, arch string) -> Evaluator {
+    var ev Evaluator = Evaluator{os: clone(os), arch: clone(arch), error: "", steps: 0}
+    var global Map<string, Value>
+    ev.scopes.push(global)
+    return ev
+}
+
+pub fn MakeI64(v int) -> Value {
+    return Value{kind: I64, i: v, f: 0.0, b: false, s: ""}
+}
+
+pub fn MakeF64(v f64) -> Value {
+    return Value{kind: F64, i: 0, f: v, b: false, s: ""}
+}
+
+pub fn MakeBool(v bool) -> Value {
+    return Value{kind: BOOL, i: 0, f: 0.0, b: v, s: ""}
+}
+
+pub fn MakeString(v string) -> Value {
+    return Value{kind: STRING, i: 0, f: 0.0, b: false, s: clone(v)}
+}
+
+pub fn Void() -> Value {
+    return Value{kind: VOID, i: 0, f: 0.0, b: false, s: ""}
+}
+
+pub fn Copy(v Value) -> Value {
+    return Value{kind: v.kind, i: v.i, f: v.f, b: v.b, s: clone(v.s)}
+}
+
+pub fn IsNumeric(v Value) -> bool {
+    return v.kind == I64 || v.kind == F64
+}
+
+pub fn AsDouble(v Value) -> f64 {
+    if v.kind == F64 {
+        return v.f
+    }
+    return v.i as f64
+}
+
+pub fn Truthy(v Value) -> bool {
+    if v.kind == BOOL {
+        return v.b
+    }
+    if v.kind == I64 {
+        return v.i != 0
+    }
+    if v.kind == F64 {
+        return v.f != 0.0
+    }
+    if v.kind == STRING {
+        return string.len(v.s) != 0
+    }
+    return false
+}
+
+pub fn Bits(x f64) -> u64 {
+    var value f64 = x
+    var bits u64 = 0
+    unsafe {
+        bits = *(&value as *u64)
+    }
+    return bits
+}
+
+pub fn FromBits(bits u64) -> f64 {
+    var raw u64 = bits
+    var value f64 = 0.0
+    unsafe {
+        value = *(&raw as *f64)
+    }
+    return value
+}
+
+func digitAt(text string, at int) -> int {
+    var c Option<int> = string.charAt(text, at)
+    return c.value - 48
+}
+
+pub fn ParseInt(text string) -> int {
+    var negative bool = false
+    var i int = 0
+    if string.startsWith(text, "-") {
+        negative = true
+        i = 1
+    }
+    var value int = 0
+    for i < string.len(text) {
+        value = value * 10 + digitAt(text, i)
+        i += 1
+    }
+    if negative {
+        return 0 - value
+    }
+    return value
+}
+
+pub fn ParseBits(text string) -> u64 {
+    var value u64 = 0
+    var i int = 0
+    for i < string.len(text) {
+        value = value * 10 + digitAt(text, i) as u64
+        i += 1
+    }
+    return value
+}
+
+func multiply(big mut Vec<int>, factor int) {
+    var carry int = 0
+    var i int = 0
+    for i < big.len {
+        var cell int = big[i] * factor + carry
+        big[i] = cell % 1000000000
+        carry = cell / 1000000000
+        i += 1
+    }
+    for carry > 0 {
+        big.push(carry % 1000000000)
+        carry = carry / 1000000000
+    }
+}
+
+func halve(big mut Vec<int>) -> int {
+    var rest int = 0
+    var i int = big.len - 1
+    for i >= 0 {
+        var cell int = rest * 1000000000 + big[i]
+        big[i] = cell / 2
+        rest = cell % 2
+        i -= 1
+    }
+    return rest
+}
+
+func increment(big mut Vec<int>) {
+    var i int = 0
+    for i < big.len {
+        big[i] += 1
+        if big[i] < 1000000000 {
+            return
+        }
+        big[i] = 0
+        i += 1
+    }
+    big.push(1)
+}
+
+func decimal(big Vec<int>) -> string {
+    var top int = big.len - 1
+    for top > 0 && big[top] == 0 {
+        top -= 1
+    }
+    var out string = "$(big[top])"
+    var i int = top - 1
+    for i >= 0 {
+        out = out ++ "$(big[i]:09d)"
+        i -= 1
+    }
+    return out
+}
+
+pub fn FormatFixed(x f64) -> string {
+    var bits u64 = Bits(x)
+    var sign string = ""
+    if (bits >> 63) != 0 {
+        sign = "-"
+    }
+    var exponent int = ((bits >> 52) & 2047) as int
+    var mantissa int = (bits & 4503599627370495) as int
+    if exponent == 2047 {
+        if mantissa == 0 {
+            return sign ++ "inf"
+        }
+        return sign ++ "nan"
+    }
+    if exponent == 0 {
+        exponent = 1
+    } else {
+        mantissa += 4503599627370496
+    }
+    var big Vec<int>
+    big.push(mantissa % 1000000000)
+    big.push(mantissa / 1000000000)
+    multiply(mut big, 1000000)
+    var shift int = exponent - 1075
+    if shift >= 0 {
+        for shift > 0 {
+            multiply(mut big, 2)
+            shift -= 1
+        }
+    } else {
+        var half bool = false
+        var sticky bool = false
+        for shift < 0 {
+            var bit int = halve(mut big)
+            sticky = sticky || half
+            half = bit == 1
+            shift += 1
+        }
+        if half && (sticky || big[0] % 2 == 1) {
+            increment(mut big)
+        }
+    }
+    var digits string = decimal(big)
+    for string.len(digits) < 7 {
+        digits = "0" ++ digits
+    }
+    var cut int = string.len(digits) - 6
+    return sign ++ string.substr(digits, 0, cut) ++ "." ++ string.substr(digits, cut, 6)
+}
+
+func none() -> Maybe {
+    return Maybe{ok: false, value: Void()}
+}
+
+func some(v own Value) -> Maybe {
+    return Maybe{ok: true, value: v}
+}
+
+func normal() -> Outcome {
+    return Outcome{flow: NORMAL, hasValue: false, value: Void()}
+}
+
+func fail(ev mut Evaluator, message string) {
+    if string.len(ev.error) == 0 {
+        ev.error = clone(message)
+    }
+}
+
+func consumeStep(ev mut Evaluator) -> bool {
+    ev.steps += 1
+    if ev.steps > 10000000 {
+        fail(mut ev, "comptime evaluation exceeded the step budget (possible infinite loop)")
+        return false
+    }
+    return true
+}
+
+func lookup(ev Evaluator, name string) -> Maybe {
+    var i int = ev.scopes.len - 1
+    for i >= 0 {
+        if ev.scopes[i].has(name) {
+            return some(Copy(ev.scopes[i][name]))
+        }
+        i -= 1
+    }
+    return none()
+}
+
+func bind(ev mut Evaluator, name string, value own Value) {
+    ev.scopes[ev.scopes.len - 1][clone(name)] = value
+}
+
+func assign(ev mut Evaluator, name string, value own Value) -> bool {
+    var i int = ev.scopes.len - 1
+    for i >= 0 {
+        if ev.scopes[i].has(name) {
+            ev.scopes[i][clone(name)] = value
+            return true
+        }
+        i -= 1
+    }
+    return false
+}
+
+func callFunction(ev mut Evaluator, functions Vec<tree.Function>, name string, args own Vec<Value>) -> Maybe {
+    var index int = -1
+    var k int = 0
+    for k < functions.len {
+        if functions[k].name == name && !functions[k].hasReceiver {
+            index = k
+            break
+        }
+        k += 1
+    }
+    if index < 0 {
+        fail(mut ev, "cannot evaluate at compile time: function '" ++ name ++ "' not found")
+        return none()
+    }
+    if functions[index].params.len != args.len {
+        fail(mut ev, "cannot evaluate at compile time: '" ++ name ++ "' called with the wrong number of arguments")
+        return none()
+    }
+    var values Vec<Value> = args
+    var scope Map<string, Value>
+    var p int = 0
+    for values.len > 0 {
+        scope[clone(functions[index].params[p].name)] = values.remove(0)
+        p += 1
+    }
+    ev.scopes.push(scope)
+    var outcome Outcome = execBlock(mut ev, functions, functions[index].body)
+    var result Maybe = some(Void())
+    if outcome.flow == RETURN {
+        result = Maybe{ok: outcome.hasValue, value: Copy(outcome.value)}
+    }
+    var dropped Map<string, Value> = ev.scopes.pop()
+    return result
+}
+
+func castValue(ev mut Evaluator, value Value, type string) -> Maybe {
+    var unsupported string = "cannot evaluate at compile time: unsupported cast to '" ++ type ++ "'"
+    if type == "f64" || type == "float" {
+        if IsNumeric(value) {
+            return some(MakeF64(AsDouble(value)))
+        }
+        fail(mut ev, unsupported)
+        return none()
+    }
+    if type == "bool" || type == "string" {
+        var wanted int = STRING
+        if type == "bool" {
+            wanted = BOOL
+        }
+        if value.kind == wanted {
+            return some(Copy(value))
+        }
+        fail(mut ev, unsupported)
+        return none()
+    }
+    var i int = 0
+    if value.kind == I64 {
+        i = value.i
+    } else if value.kind == BOOL {
+        if value.b {
+            i = 1
+        }
+    } else if value.kind == F64 {
+        if !(value.f >= 0.0 - 9223372036854775808.0 && value.f < 9223372036854775808.0) {
+            fail(mut ev, "cannot evaluate at compile time: float value out of range for '" ++ type ++ "'")
+            return none()
+        }
+        i = value.f as int
+    } else {
+        fail(mut ev, unsupported)
+        return none()
+    }
+    if type == "i64" || type == "int" || type == "u64" {
+        return some(MakeI64(i))
+    }
+    if type == "i32" {
+        return some(MakeI64((i as i32) as int))
+    }
+    if type == "u32" {
+        return some(MakeI64((i as u32) as int))
+    }
+    if type == "i8" {
+        return some(MakeI64((i as i8) as int))
+    }
+    if type == "u8" {
+        return some(MakeI64((i as u8) as int))
+    }
+    fail(mut ev, unsupported)
+    return none()
+}
+
+func integerOnly(ev mut Evaluator, isFloat bool, message string) -> bool {
+    if isFloat {
+        fail(mut ev, "cannot evaluate at compile time: " ++ message)
+        return false
+    }
+    return true
+}
+
+func binary(ev mut Evaluator, functions Vec<tree.Function>, op int, left tree.Expr, right tree.Expr) -> Maybe {
+    if op == 11 || op == 12 {
+        var first Maybe = Eval(mut ev, functions, left)
+        if !first.ok {
+            return none()
+        }
+        if Truthy(first.value) == (op == 12) {
+            return some(MakeBool(op == 12))
+        }
+        var second Maybe = Eval(mut ev, functions, right)
+        if !second.ok {
+            return none()
+        }
+        return some(MakeBool(Truthy(second.value)))
+    }
+
+    var lm Maybe = Eval(mut ev, functions, left)
+    var rm Maybe = Eval(mut ev, functions, right)
+    if !lm.ok || !rm.ok {
+        return none()
+    }
+    var l Value = Copy(lm.value)
+    var r Value = Copy(rm.value)
+
+    if op == 13 {
+        if l.kind != STRING || r.kind != STRING {
+            fail(mut ev, "cannot evaluate at compile time: string concatenation requires string operands")
+            return none()
+        }
+        return some(MakeString(l.s ++ r.s))
+    }
+
+    if op == 5 || op == 6 {
+        var equal bool = false
+        if l.kind == STRING || r.kind == STRING {
+            equal = l.s == r.s
+        } else if l.kind == BOOL || r.kind == BOOL {
+            equal = Truthy(l) == Truthy(r)
+        } else {
+            equal = AsDouble(l) == AsDouble(r)
+        }
+        return some(MakeBool(equal == (op == 5)))
+    }
+
+    if !IsNumeric(l) || !IsNumeric(r) {
+        fail(mut ev, "cannot evaluate at compile time: operator requires numeric operands")
+        return none()
+    }
+    var isFloat bool = l.kind == F64 || r.kind == F64
+
+    if op == 0 {
+        if isFloat {
+            return some(MakeF64(AsDouble(l) + AsDouble(r)))
+        }
+        return some(MakeI64(l.i + r.i))
+    }
+    if op == 1 {
+        if isFloat {
+            return some(MakeF64(AsDouble(l) - AsDouble(r)))
+        }
+        return some(MakeI64(l.i - r.i))
+    }
+    if op == 2 {
+        if isFloat {
+            return some(MakeF64(AsDouble(l) * AsDouble(r)))
+        }
+        return some(MakeI64(l.i * r.i))
+    }
+    if op == 3 {
+        if isFloat {
+            return some(MakeF64(AsDouble(l) / AsDouble(r)))
+        }
+        if r.i == 0 {
+            return some(MakeI64(0))
+        }
+        return some(MakeI64(l.i / r.i))
+    }
+    if op == 4 {
+        if !integerOnly(mut ev, isFloat, "'%' does not support float operands") {
+            return none()
+        }
+        if r.i == 0 {
+            return some(MakeI64(0))
+        }
+        return some(MakeI64(l.i % r.i))
+    }
+    if op == 14 || op == 15 || op == 16 {
+        if !integerOnly(mut ev, isFloat, "bitwise ops require integers") {
+            return none()
+        }
+        if op == 14 {
+            return some(MakeI64(l.i & r.i))
+        }
+        if op == 15 {
+            return some(MakeI64(l.i | r.i))
+        }
+        return some(MakeI64(l.i ^ r.i))
+    }
+    if op == 17 || op == 18 {
+        if !integerOnly(mut ev, isFloat, "shifts require integers") {
+            return none()
+        }
+        if op == 17 {
+            return some(MakeI64(l.i << (r.i & 63)))
+        }
+        return some(MakeI64(l.i >> (r.i & 63)))
+    }
+    if op == 7 {
+        return some(MakeBool(AsDouble(l) < AsDouble(r)))
+    }
+    if op == 8 {
+        return some(MakeBool(AsDouble(l) <= AsDouble(r)))
+    }
+    if op == 9 {
+        return some(MakeBool(AsDouble(l) > AsDouble(r)))
+    }
+    if op == 10 {
+        return some(MakeBool(AsDouble(l) >= AsDouble(r)))
+    }
+    return none()
+}
+
+pub fn Eval(ev mut Evaluator, functions Vec<tree.Function>, e tree.Expr) -> Maybe {
+    match e {
+        tree.Expr.Number(text) {
+            return some(MakeI64(ParseInt(text)))
+        }
+        tree.Expr.Float(text) {
+            return some(MakeF64(FromBits(ParseBits(text))))
+        }
+        tree.Expr.Bool(value) {
+            return some(MakeBool(value))
+        }
+        tree.Expr.Str(text) {
+            return some(MakeString(text))
+        }
+        tree.Expr.Ident(name) {
+            if name == "TARGET_OS" {
+                return some(MakeString(ev.os))
+            }
+            if name == "TARGET_ARCH" {
+                return some(MakeString(ev.arch))
+            }
+            var found Maybe = lookup(ev, name)
+            if found.ok {
+                return found
+            }
+            fail(mut ev, "cannot evaluate at compile time: '" ++ name ++ "' is not a compile-time constant")
+            return none()
+        }
+        tree.Expr.Cast(operand, type) {
+            var v Maybe = Eval(mut ev, functions, operand.value)
+            if !v.ok {
+                return none()
+            }
+            return castValue(mut ev, v.value, type)
+        }
+        tree.Expr.Unary(op, operand) {
+            var v Maybe = Eval(mut ev, functions, operand.value)
+            if !v.ok {
+                return none()
+            }
+            if op == 1 {
+                return some(MakeBool(!Truthy(v.value)))
+            }
+            if v.value.kind == F64 {
+                return some(MakeF64(-v.value.f))
+            }
+            if v.value.kind == I64 {
+                return some(MakeI64(-v.value.i))
+            }
+            fail(mut ev, "cannot evaluate at compile time: negation requires a numeric value")
+            return none()
+        }
+        tree.Expr.Binary(op, left, right) {
+            return binary(mut ev, functions, op, left.value, right.value)
+        }
+        tree.Expr.Call(function, args) {
+            var values Vec<Value>
+            var i int = 0
+            for i < args.len {
+                var v Maybe = Eval(mut ev, functions, args[i])
+                if !v.ok {
+                    return none()
+                }
+                values.push(Copy(v.value))
+                i += 1
+            }
+            if string.len(ev.error) != 0 {
+                return none()
+            }
+            return callFunction(mut ev, functions, function, own values)
+        }
+        else {
+        }
+    }
+    fail(mut ev, "cannot evaluate at compile time: unsupported expression")
+    return none()
+}
+
+func execBlock(ev mut Evaluator, functions Vec<tree.Function>, body Vec<tree.Stmt>) -> Outcome {
+    var i int = 0
+    for i < body.len {
+        var outcome Outcome = execStatement(mut ev, functions, body[i])
+        if outcome.flow != NORMAL {
+            return outcome
+        }
+        i += 1
+    }
+    return normal()
+}
+
+func execStatement(ev mut Evaluator, functions Vec<tree.Function>, stmt tree.Stmt) -> Outcome {
+    if !consumeStep(mut ev) {
+        return normal()
+    }
+    match stmt.node {
+        tree.Node.VarDecl(name, type, value) {
+            if value.isEmpty {
+                fail(mut ev, "cannot evaluate at compile time: variable '" ++ name ++ "' has no initializer")
+                return normal()
+            }
+            var v Maybe = Eval(mut ev, functions, value.value)
+            if !v.ok {
+                return normal()
+            }
+            bind(mut ev, name, Copy(v.value))
+            return normal()
+        }
+        tree.Node.Assign(name, value) {
+            var v Maybe = Eval(mut ev, functions, value)
+            if !v.ok {
+                return normal()
+            }
+            if !assign(mut ev, name, Copy(v.value)) {
+                fail(mut ev, "cannot evaluate at compile time: '" ++ name ++ "' is not a compile-time variable")
+            }
+            return normal()
+        }
+        tree.Node.If(condition, thenBody, hasElse, elseBody) {
+            var cond Maybe = Eval(mut ev, functions, condition)
+            if !cond.ok {
+                return normal()
+            }
+            if Truthy(cond.value) {
+                return execBlock(mut ev, functions, thenBody)
+            }
+            if hasElse {
+                return execBlock(mut ev, functions, elseBody)
+            }
+            return normal()
+        }
+        tree.Node.For(condition, body) {
+            for true {
+                if !condition.isEmpty {
+                    var cond Maybe = Eval(mut ev, functions, condition.value)
+                    if !cond.ok {
+                        return normal()
+                    }
+                    if !Truthy(cond.value) {
+                        break
+                    }
+                }
+                if !consumeStep(mut ev) {
+                    return normal()
+                }
+                var outcome Outcome = execBlock(mut ev, functions, body)
+                if outcome.flow == RETURN {
+                    return outcome
+                }
+                if outcome.flow == BREAK {
+                    break
+                }
+            }
+            return normal()
+        }
+        tree.Node.Break {
+            return Outcome{flow: BREAK, hasValue: false, value: Void()}
+        }
+        tree.Node.Continue {
+            return Outcome{flow: CONTINUE, hasValue: false, value: Void()}
+        }
+        tree.Node.Return(value) {
+            if value.isEmpty {
+                return Outcome{flow: RETURN, hasValue: true, value: Void()}
+            }
+            var v Maybe = Eval(mut ev, functions, value.value)
+            if !v.ok {
+                return normal()
+            }
+            return Outcome{flow: RETURN, hasValue: true, value: Copy(v.value)}
+        }
+        tree.Node.Expression(expr) {
+            var ignored Maybe = Eval(mut ev, functions, expr)
+            return normal()
+        }
+        tree.Node.Comptime(body) {
+            return execBlock(mut ev, functions, body)
+        }
+        else {
+        }
+    }
+    fail(mut ev, "cannot evaluate at compile time: unsupported statement")
+    return normal()
+}

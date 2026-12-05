@@ -1,0 +1,1232 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 AnmiTaliDev <anmitalidev@nuros.org>
+
+package main
+
+import "consteval"
+import "string"
+import "tree"
+
+struct Constant {
+    value consteval.Value
+    type string
+}
+
+struct Entry {
+    present bool
+    constant Constant
+}
+
+struct Pos {
+    location string
+    line int
+    column int
+    file string
+}
+
+struct Subst {
+    active bool
+    types Map<string, string>
+}
+
+struct GenericArg {
+    isType bool
+    typeName string
+    value consteval.Value
+}
+
+struct Instantiated {
+    ok bool
+    mangled string
+}
+
+struct Mono {
+    os string
+    arch string
+    functions Vec<tree.Function>
+    templates Map<string, tree.StructDecl>
+    registered Map<string, bool>
+    inProgress Map<string, bool>
+    newStructs Vec<tree.StructDecl>
+    functionTemplates Map<string, tree.Function>
+    methodTemplates Map<string, tree.Function>
+    registeredFns Map<string, bool>
+    inProgressFns Map<string, bool>
+    newFunctions Vec<tree.Function>
+    origins Vec<string>
+    scopes Vec<Map<string, Entry>>
+    globals Map<string, Entry>
+    moduleConsts Map<string, Map<string, Entry>>
+    moduleExports Map<string, Map<string, Entry>>
+    pos Pos
+    errors Vec<string>
+}
+
+func byteAt(text string, at int) -> int {
+    if at >= string.len(text) {
+        return -1
+    }
+    var c Option<int> = string.charAt(text, at)
+    return c.value
+}
+
+func startsAt(text string, at int, prefix string) -> bool {
+    return string.substr(text, at, string.len(prefix)) == prefix
+}
+
+func isIdentChar(c int) -> bool {
+    return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+func absent() -> Entry {
+    return Entry{present: false, constant: Constant{value: consteval.Void(), type: ""}}
+}
+
+func copyEntry(entry Entry) -> Entry {
+    return Entry{present: entry.present,
+                 constant: Constant{value: consteval.Copy(entry.constant.value), type: clone(entry.constant.type)}}
+}
+
+func copyScope(scope Map<string, Entry>) -> Map<string, Entry> {
+    var out Map<string, Entry>
+    var names Vec<string> = scope.keys()
+    var i int = 0
+    for i < names.len {
+        out[clone(names[i])] = copyEntry(scope[names[i]])
+        i += 1
+    }
+    return out
+}
+
+func copyPos(pos Pos) -> Pos {
+    return Pos{location: clone(pos.location), line: pos.line, column: pos.column, file: clone(pos.file)}
+}
+
+func copyParam(p tree.Param) -> tree.Param {
+    return tree.Param{name: clone(p.name), type: clone(p.type), isComptime: p.isComptime, line: p.line,
+                      column: p.column, mode: p.mode}
+}
+
+func noSubst() -> Subst {
+    return Subst{active: false}
+}
+
+func emptyStmts() -> Vec<tree.Stmt> {
+    var body Vec<tree.Stmt>
+    return body
+}
+
+func emptyFunctions() -> Vec<tree.Function> {
+    var functions Vec<tree.Function>
+    return functions
+}
+
+func emptyScopes() -> Vec<Map<string, Entry>> {
+    var scopes Vec<Map<string, Entry>>
+    return scopes
+}
+
+func addError(st mut Mono, message string) {
+    st.errors.push(tree.WriteText(message) ++ tree.WriteText(st.pos.location) ++ tree.WriteInt(st.pos.line) ++
+                   tree.WriteInt(st.pos.column) ++ tree.WriteText(st.pos.file))
+}
+
+func findConstant(st Mono, name string) -> Entry {
+    var i int = st.scopes.len - 1
+    for i >= 0 {
+        if st.scopes[i].has(name) {
+            return copyEntry(st.scopes[i][name])
+        }
+        i -= 1
+    }
+    return absent()
+}
+
+func isLocalName(st Mono, name string) -> bool {
+    var i int = 1
+    for i < st.scopes.len {
+        if st.scopes[i].has(name) {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+func shadow(st mut Mono, name string) {
+    if st.scopes.len > 0 {
+        st.scopes[st.scopes.len - 1][clone(name)] = absent()
+    }
+}
+
+func scopeFor(st mut Mono, module string) -> Map<string, Entry> {
+    if string.len(module) == 0 {
+        return copyScope(st.globals)
+    }
+    if !st.moduleConsts.has(module) {
+        var fresh Map<string, Entry>
+        st.moduleConsts[clone(module)] = fresh
+    }
+    return copyScope(st.moduleConsts[module])
+}
+
+func literalOf(value consteval.Value) -> tree.Expr {
+    if value.kind == consteval.F64 {
+        return tree.Expr.Float("$(consteval.Bits(value.f))")
+    }
+    if value.kind == consteval.BOOL {
+        return tree.Expr.Bool(value.b)
+    }
+    if value.kind == consteval.STRING {
+        return tree.Expr.Str(clone(value.s))
+    }
+    return tree.Expr.Number("$(value.i)")
+}
+
+func constantExpr(constant Constant) -> tree.Expr {
+    var literal tree.Expr = literalOf(constant.value)
+    if string.len(constant.type) == 0 {
+        return literal
+    }
+    return tree.Expr.Cast(box(literal), clone(constant.type))
+}
+
+func checkConstantType(type string, value consteval.Value) -> string {
+    if string.len(type) == 0 {
+        return ""
+    }
+    if type == "bool" {
+        if value.kind == consteval.BOOL {
+            return ""
+        }
+        return "value is not a bool"
+    }
+    if type == "string" {
+        if value.kind == consteval.STRING {
+            return ""
+        }
+        return "value is not a string"
+    }
+    if type == "f64" || type == "float" {
+        if consteval.IsNumeric(value) {
+            return ""
+        }
+        return "value is not a number"
+    }
+    if value.kind != consteval.I64 {
+        return "value is not an integer"
+    }
+    var v int = value.i
+    var fits bool = false
+    if type == "i64" || type == "int" {
+        fits = true
+    } else if type == "i32" {
+        fits = v >= -2147483648 && v <= 2147483647
+    } else if type == "i8" {
+        fits = v >= -128 && v <= 127
+    } else if type == "u64" {
+        fits = v >= 0
+    } else if type == "u32" {
+        fits = v >= 0 && v <= 4294967295
+    } else if type == "u8" {
+        fits = v >= 0 && v <= 255
+    } else {
+        return "constants must have a numeric, bool, or string type"
+    }
+    if fits {
+        return ""
+    }
+    return "$(v) does not fit in " ++ type
+}
+
+func canonicalTypeName(name string) -> string {
+    if name == "int" {
+        return "i64"
+    }
+    if name == "float" {
+        return "f64"
+    }
+    return clone(name)
+}
+
+func mangle(name string, args Vec<string>) -> string {
+    var digits string = "0123456789ABCDEF"
+    var out string = "__gen_" ++ name
+    var i int = 0
+    for i < args.len {
+        out = out ++ "_"
+        var k int = 0
+        for k < string.len(args[i]) {
+            var c int = byteAt(args[i], k)
+            if isIdentChar(c) {
+                out = out ++ string.substr(args[i], k, 1)
+            } else {
+                out = out ++ "_x" ++ string.substr(digits, c / 16, 1) ++ string.substr(digits, c % 16, 1)
+            }
+            k += 1
+        }
+        i += 1
+    }
+    return out
+}
+
+func argKey(arg GenericArg) -> string {
+    if arg.isType {
+        return clone(arg.typeName)
+    }
+    if arg.value.kind == consteval.I64 {
+        return "$(arg.value.i)"
+    }
+    if arg.value.kind == consteval.F64 {
+        return consteval.FormatFixed(arg.value.f)
+    }
+    if arg.value.kind == consteval.BOOL {
+        if arg.value.b {
+            return "true"
+        }
+        return "false"
+    }
+    if arg.value.kind == consteval.STRING {
+        return clone(arg.value.s)
+    }
+    return "void"
+}
+
+func evaluateConstant(decl mut tree.ConstDecl, st mut Mono) -> Entry {
+    st.pos.line = decl.line
+    st.pos.column = decl.column
+    var value tree.Expr = replace(mut decl.value, tree.Placeholder())
+    decl.value = rewriteExpr(mut st, own value, noSubst())
+    var ev consteval.Evaluator = consteval.New(st.os, st.arch)
+    var result consteval.Maybe = consteval.Eval(mut ev, st.functions, decl.value)
+    if !result.ok || result.value.kind == consteval.VOID {
+        addError(mut st, "constant '" ++ decl.name ++ "' must have a compile-time value: " ++ ev.error)
+        return absent()
+    }
+    var problem string = checkConstantType(decl.type, result.value)
+    if string.len(problem) != 0 {
+        addError(mut st, "constant '" ++ decl.name ++ "': " ++ problem)
+        return absent()
+    }
+    var constant consteval.Value = consteval.Copy(result.value)
+    if decl.type == "f64" || decl.type == "float" {
+        constant = consteval.MakeF64(consteval.AsDouble(constant))
+    }
+    return Entry{present: true, constant: Constant{value: constant, type: clone(decl.type)}}
+}
+
+func rewriteBlock(st mut Mono, body own Vec<tree.Stmt>, subst Subst) -> Vec<tree.Stmt> {
+    var scope Map<string, Entry>
+    st.scopes.push(scope)
+    var out Vec<tree.Stmt> = rewriteStmts(mut st, own body, subst)
+    var dropped Map<string, Entry> = st.scopes.pop()
+    return out
+}
+
+func rewriteStmts(st mut Mono, body own Vec<tree.Stmt>, subst Subst) -> Vec<tree.Stmt> {
+    var list Vec<tree.Stmt> = body
+    var out Vec<tree.Stmt>
+    for list.len > 0 {
+        out.push(rewriteStmt(mut st, list.remove(0), subst))
+    }
+    return out
+}
+
+func addOrigin(st mut Mono, kind int, mangled string, name string, args Vec<string>) {
+    var pieces Vec<string>
+    var i int = 0
+    for i < args.len {
+        pieces.push(tree.WriteText(args[i]))
+        i += 1
+    }
+    st.origins.push(tree.WriteInt(kind) ++ tree.WriteText(mangled) ++ tree.WriteText(name) ++ tree.WriteList(pieces))
+}
+
+func instantiateStruct(st mut Mono, name string, args Vec<string>) -> string {
+    var mangled string = mangle(name, args)
+    if st.registered.has(mangled) {
+        return mangled
+    }
+    if st.inProgress.has(mangled) {
+        addError(mut st, "recursive generic instantiation of '" ++ name ++ "'")
+        return mangled
+    }
+    if !st.templates.has(name) {
+        addError(mut st, "'" ++ name ++ "' is not a declared generic struct")
+        return mangled
+    }
+    var tmpl tree.StructDecl = tree.CopyStruct(st.templates[name])
+    if tmpl.typeParams.len != args.len {
+        addError(mut st, "'" ++ name ++ "' expects $(tmpl.typeParams.len) type argument(s), got $(args.len)")
+        return mangled
+    }
+
+    var subst Subst = Subst{active: true}
+    var i int = 0
+    for i < tmpl.typeParams.len {
+        subst.types[clone(tmpl.typeParams[i])] = clone(args[i])
+        i += 1
+    }
+
+    st.inProgress[clone(mangled)] = true
+    var savedPos Pos = copyPos(st.pos)
+    var scopes Vec<Map<string, Entry>>
+    scopes.push(scopeFor(mut st, tmpl.module))
+    var savedScopes Vec<Map<string, Entry>> = replace(mut st.scopes, scopes)
+    var fields Vec<tree.Param>
+    i = 0
+    for i < tmpl.fields.len {
+        st.pos = Pos{location: clone(tmpl.name), line: tmpl.fields[i].line, column: tmpl.fields[i].column,
+                     file: clone(tmpl.file)}
+        var type string = rewriteTypeString(mut st, tmpl.fields[i].type, subst)
+        fields.push(tree.Param{name: clone(tmpl.fields[i].name), type: type, isComptime: false,
+                               line: tmpl.fields[i].line, column: tmpl.fields[i].column, mode: 0})
+        i += 1
+    }
+    st.pos = savedPos
+    st.scopes = savedScopes
+    st.inProgress.remove(mangled)
+    st.registered[clone(mangled)] = true
+
+    addOrigin(mut st, 0, mangled, name, args)
+    var typeParams Vec<string>
+    st.newStructs.push(tree.StructDecl{name: clone(mangled), typeParams: typeParams, fields: fields, line: tmpl.line,
+                                       column: tmpl.column, isEnum: false, exported: tmpl.exported,
+                                       module: clone(tmpl.module), file: clone(tmpl.file)})
+    return mangled
+}
+
+func allIn(text string, low int, high int) -> bool {
+    var i int = 0
+    for i < string.len(text) {
+        var c int = byteAt(text, i)
+        if c < low || c > high {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+func rewriteOne(st mut Mono, s string, pos mut int, subst Subst) -> string {
+    if byteAt(s, pos) == 42 {
+        pos += 1
+        return "*" ++ rewriteOne(mut st, s, mut pos, subst)
+    }
+    if startsAt(s, pos, "[]") {
+        pos += 2
+        return "[]" ++ rewriteOne(mut st, s, mut pos, subst)
+    }
+    if byteAt(s, pos) == 91 {
+        var close int = pos
+        for close < string.len(s) && byteAt(s, close) != 93 {
+            close += 1
+        }
+        var size string = string.substr(s, pos + 1, close - pos - 1)
+        pos = close + 1
+        if !allIn(size, 48, 57) {
+            var constant Entry = findConstant(st, size)
+            if !constant.present || constant.constant.value.kind != consteval.I64 || constant.constant.value.i <= 0 {
+                addError(mut st, "array size must be a positive integer constant, got '" ++ size ++ "'")
+                size = "1"
+            } else {
+                size = "$(constant.constant.value.i)"
+            }
+        } else if allIn(size, 48, 48) {
+            addError(mut st, "array size must be a positive integer constant, got '" ++ size ++ "'")
+        }
+        return "[" ++ size ++ "]" ++ rewriteOne(mut st, s, mut pos, subst)
+    }
+    if startsAt(s, pos, "func(") {
+        pos += 5
+        var out string = "func("
+        var first bool = true
+        for pos < string.len(s) && byteAt(s, pos) != 41 {
+            if !first {
+                out = out ++ ","
+            }
+            first = false
+            out = out ++ rewriteOne(mut st, s, mut pos, subst)
+            if byteAt(s, pos) == 44 {
+                pos += 1
+            }
+        }
+        if pos < string.len(s) {
+            pos += 1
+        }
+        out = out ++ ")"
+        if startsAt(s, pos, "->") {
+            pos += 2
+            out = out ++ "->" ++ rewriteOne(mut st, s, mut pos, subst)
+        }
+        return out
+    }
+
+    var start int = pos
+    for pos < string.len(s) && (isIdentChar(byteAt(s, pos)) || byteAt(s, pos) == 46) {
+        pos += 1
+    }
+    var name string = string.substr(s, start, pos - start)
+
+    if (name == "Box" || name == "Vec" || name == "Map") && !st.templates.has(name) && byteAt(s, pos) == 60 {
+        pos += 1
+        var inner string = rewriteOne(mut st, s, mut pos, subst)
+        for byteAt(s, pos) == 44 {
+            pos += 1
+            inner = inner ++ "," ++ rewriteOne(mut st, s, mut pos, subst)
+        }
+        if byteAt(s, pos) == 62 {
+            pos += 1
+        }
+        return name ++ "<" ++ inner ++ ">"
+    }
+
+    if byteAt(s, pos) == 60 {
+        pos += 1
+        var args Vec<string>
+        for pos < string.len(s) && byteAt(s, pos) != 62 {
+            args.push(canonicalTypeName(rewriteOne(mut st, s, mut pos, subst)))
+            if byteAt(s, pos) == 44 {
+                pos += 1
+            }
+        }
+        if pos < string.len(s) {
+            pos += 1
+        }
+        return instantiateStruct(mut st, name, args)
+    }
+
+    if subst.active && subst.types.has(name) {
+        return clone(subst.types[name])
+    }
+    return name
+}
+
+func rewriteTypeString(st mut Mono, s string, subst Subst) -> string {
+    if string.len(s) == 0 {
+        return ""
+    }
+    var pos int = 0
+    return rewriteOne(mut st, s, mut pos, subst)
+}
+
+func rewriteStmt(st mut Mono, s own tree.Stmt, subst Subst) -> tree.Stmt {
+    var stmt tree.Stmt = s
+    st.pos.line = stmt.line
+    st.pos.column = stmt.column
+    var node tree.Node = replace(mut stmt.node, tree.Node.Break)
+    stmt.node = rewriteNode(mut st, own node, subst)
+    return stmt
+}
+
+func rewriteBox(st mut Mono, value own Box<tree.Expr>, subst Subst) -> Box<tree.Expr> {
+    var inner Box<tree.Expr> = value
+    if inner.isEmpty {
+        return inner
+    }
+    return box(rewriteExpr(mut st, tree.Take(mut inner), subst))
+}
+
+func rewriteExprs(st mut Mono, items own Vec<tree.Expr>, subst Subst) -> Vec<tree.Expr> {
+    var list Vec<tree.Expr> = items
+    var out Vec<tree.Expr>
+    for list.len > 0 {
+        out.push(rewriteExpr(mut st, list.remove(0), subst))
+    }
+    return out
+}
+
+func rewriteNode(st mut Mono, node own tree.Node, subst Subst) -> tree.Node {
+    match own node {
+        tree.Node.Const(decl) {
+            var copy tree.ConstDecl = decl
+            var constant Entry = evaluateConstant(mut copy, mut st)
+            st.scopes[st.scopes.len - 1][clone(copy.name)] = constant
+            return tree.Node.Comptime(emptyStmts())
+        }
+        tree.Node.VarDecl(name, type, value) {
+            var rewrittenType string = type
+            if string.len(rewrittenType) != 0 {
+                var resolved string = rewriteTypeString(mut st, rewrittenType, subst)
+                rewrittenType = resolved
+            }
+            var rewrittenValue Box<tree.Expr> = rewriteBox(mut st, own value, subst)
+            shadow(mut st, name)
+            return tree.Node.VarDecl(name, rewrittenType, rewrittenValue)
+        }
+        tree.Node.Assign(name, value) {
+            var constant Entry = findConstant(st, name)
+            if constant.present {
+                addError(mut st, "cannot assign to constant '" ++ name ++ "'")
+            }
+            return tree.Node.Assign(name, rewriteExpr(mut st, own value, subst))
+        }
+        tree.Node.ArrayAssign(object, index, value, compound) {
+            var rewrittenObject tree.Expr = rewriteExpr(mut st, own object, subst)
+            var rewrittenIndex tree.Expr = rewriteExpr(mut st, own index, subst)
+            return tree.Node.ArrayAssign(rewrittenObject, rewrittenIndex, rewriteExpr(mut st, own value, subst), compound)
+        }
+        tree.Node.PointerAssign(target, value) {
+            var rewrittenTarget tree.Expr = rewriteExpr(mut st, own target, subst)
+            return tree.Node.PointerAssign(rewrittenTarget, rewriteExpr(mut st, own value, subst))
+        }
+        tree.Node.FieldAssign(object, field, value) {
+            var rewrittenObject tree.Expr = rewriteExpr(mut st, own object, subst)
+            return tree.Node.FieldAssign(rewrittenObject, field, rewriteExpr(mut st, own value, subst))
+        }
+        tree.Node.If(condition, thenBody, hasElse, elseBody) {
+            var rewrittenCondition tree.Expr = rewriteExpr(mut st, own condition, subst)
+            var rewrittenThen Vec<tree.Stmt> = rewriteBlock(mut st, own thenBody, subst)
+            if hasElse {
+                return tree.Node.If(rewrittenCondition, rewrittenThen, true, rewriteBlock(mut st, own elseBody, subst))
+            }
+            return tree.Node.If(rewrittenCondition, rewrittenThen, false, elseBody)
+        }
+        tree.Node.Unsafe(body) {
+            return tree.Node.Unsafe(rewriteBlock(mut st, own body, subst))
+        }
+        tree.Node.For(condition, body) {
+            var rewrittenCondition Box<tree.Expr> = rewriteBox(mut st, own condition, subst)
+            return tree.Node.For(rewrittenCondition, rewriteBlock(mut st, own body, subst))
+        }
+        tree.Node.Return(value) {
+            return tree.Node.Return(rewriteBox(mut st, own value, subst))
+        }
+        tree.Node.Expression(expr) {
+            return tree.Node.Expression(rewriteExpr(mut st, own expr, subst))
+        }
+        tree.Node.Comptime(body) {
+            return tree.Node.Comptime(rewriteStmts(mut st, own body, subst))
+        }
+        tree.Node.Match(subject, arms, hasElse, elseBody, takes) {
+            var rewrittenSubject tree.Expr = rewriteExpr(mut st, own subject, subst)
+            var list Vec<tree.Arm> = arms
+            var out Vec<tree.Arm>
+            for list.len > 0 {
+                var arm tree.Arm = list.remove(0)
+                var patterns Vec<tree.Expr> = replace(mut arm.patterns, emptyExprs())
+                arm.patterns = rewriteExprs(mut st, own patterns, subst)
+                var body Vec<tree.Stmt> = replace(mut arm.body, emptyStmts())
+                arm.body = rewriteBlock(mut st, own body, subst)
+                out.push(arm)
+            }
+            if hasElse {
+                return tree.Node.Match(rewrittenSubject, out, true, rewriteBlock(mut st, own elseBody, subst), takes)
+            }
+            return tree.Node.Match(rewrittenSubject, out, false, elseBody, takes)
+        }
+        tree.Node.Break {
+            return tree.Node.Break
+        }
+        tree.Node.Continue {
+            return tree.Node.Continue
+        }
+    }
+}
+
+func emptyExprs() -> Vec<tree.Expr> {
+    var items Vec<tree.Expr>
+    return items
+}
+
+func replacement(st Mono, e tree.Expr) -> Entry {
+    match e {
+        tree.Expr.Ident(name) {
+            return findConstant(st, name)
+        }
+        tree.Expr.Field(object, field) {
+            match object.value {
+                tree.Expr.Ident(name) {
+                    if isLocalName(st, name) || !st.moduleExports.has(name) {
+                        return absent()
+                    }
+                    if !st.moduleExports[name].has(field) {
+                        return absent()
+                    }
+                    return copyEntry(st.moduleExports[name][field])
+                }
+                else {
+                }
+            }
+        }
+        else {
+        }
+    }
+    return absent()
+}
+
+func constantOperand(st Mono, operand tree.Expr) -> string {
+    match operand {
+        tree.Expr.Ident(name) {
+            var constant Entry = findConstant(st, name)
+            if constant.present {
+                return clone(name)
+            }
+        }
+        else {
+        }
+    }
+    return ""
+}
+
+func rewriteExpr(st mut Mono, e own tree.Expr, subst Subst) -> tree.Expr {
+    var expr tree.Expr = e
+    var constant Entry = replacement(st, expr)
+    if constant.present {
+        return constantExpr(constant.constant)
+    }
+    match own expr {
+        tree.Expr.Ident(name) {
+            if subst.active && subst.types.has(name) {
+                return tree.Expr.Ident(clone(subst.types[name]))
+            }
+            return tree.Expr.Ident(name)
+        }
+        tree.Expr.AddressOf(operand) {
+            var inner Box<tree.Expr> = operand
+            var named string = constantOperand(st, inner.value)
+            if string.len(named) != 0 {
+                addError(mut st, "cannot take the address of constant '" ++ named ++ "'")
+                return tree.Expr.AddressOf(inner)
+            }
+            return tree.Expr.AddressOf(rewriteBox(mut st, own inner, subst))
+        }
+        tree.Expr.Binary(op, left, right) {
+            var rewrittenLeft Box<tree.Expr> = rewriteBox(mut st, own left, subst)
+            return tree.Expr.Binary(op, rewrittenLeft, rewriteBox(mut st, own right, subst))
+        }
+        tree.Expr.Unary(op, operand) {
+            return tree.Expr.Unary(op, rewriteBox(mut st, own operand, subst))
+        }
+        tree.Expr.Call(function, args) {
+            var list Vec<tree.Expr> = rewriteExprs(mut st, own args, subst)
+            if st.functionTemplates.has(function) && list.len == st.functionTemplates[function].params.len {
+                var tmpl tree.Function = tree.CopyFunction(st.functionTemplates[function])
+                var result Instantiated = instantiateCallArgs(mut st, own tmpl, mut list)
+                if result.ok {
+                    return tree.Expr.Call(clone(result.mangled), list)
+                }
+            }
+            return tree.Expr.Call(function, list)
+        }
+        tree.Expr.MethodCall(receiver, member, args) {
+            var rewrittenReceiver Box<tree.Expr> = rewriteBox(mut st, own receiver, subst)
+            return tree.Expr.MethodCall(rewrittenReceiver, member, rewriteExprs(mut st, own args, subst))
+        }
+        tree.Expr.ModuleCall(object, member, args) {
+            return tree.Expr.ModuleCall(object, member, rewriteExprs(mut st, own args, subst))
+        }
+        tree.Expr.Index(object, index) {
+            var rewrittenObject Box<tree.Expr> = rewriteBox(mut st, own object, subst)
+            return tree.Expr.Index(rewrittenObject, rewriteBox(mut st, own index, subst))
+        }
+        tree.Expr.Array(elements) {
+            return tree.Expr.Array(rewriteExprs(mut st, own elements, subst))
+        }
+        tree.Expr.ArgMode(mode, operand) {
+            return tree.Expr.ArgMode(mode, rewriteBox(mut st, own operand, subst))
+        }
+        tree.Expr.Slice(object, low, high) {
+            var rewrittenObject Box<tree.Expr> = rewriteBox(mut st, own object, subst)
+            var rewrittenLow Box<tree.Expr> = rewriteBox(mut st, own low, subst)
+            return tree.Expr.Slice(rewrittenObject, rewrittenLow, rewriteBox(mut st, own high, subst))
+        }
+        tree.Expr.StringIndex(text, index) {
+            var rewrittenText Box<tree.Expr> = rewriteBox(mut st, own text, subst)
+            return tree.Expr.StringIndex(rewrittenText, rewriteBox(mut st, own index, subst))
+        }
+        tree.Expr.Deref(operand) {
+            return tree.Expr.Deref(rewriteBox(mut st, own operand, subst))
+        }
+        tree.Expr.Cast(operand, type) {
+            var rewrittenOperand Box<tree.Expr> = rewriteBox(mut st, own operand, subst)
+            return tree.Expr.Cast(rewrittenOperand, rewriteTypeString(mut st, type, subst))
+        }
+        tree.Expr.Field(object, field) {
+            return tree.Expr.Field(rewriteBox(mut st, own object, subst), field)
+        }
+        tree.Expr.Function(params, returnType, body) {
+            var list Vec<tree.Param> = params
+            var i int = 0
+            for i < list.len {
+                var type string = rewriteTypeString(mut st, list[i].type, subst)
+                list[i].type = type
+                i += 1
+            }
+            var rewrittenReturn string = rewriteTypeString(mut st, returnType, subst)
+            var scope Map<string, Entry>
+            st.scopes.push(scope)
+            i = 0
+            for i < list.len {
+                shadow(mut st, list[i].name)
+                i += 1
+            }
+            var rewrittenBody Vec<tree.Stmt> = rewriteStmts(mut st, own body, subst)
+            var dropped Map<string, Entry> = st.scopes.pop()
+            return tree.Expr.Function(list, rewrittenReturn, rewrittenBody)
+        }
+        tree.Expr.StructLit(name, fields) {
+            var rewrittenName string = rewriteTypeString(mut st, name, subst)
+            var list Vec<tree.FieldInit> = fields
+            var out Vec<tree.FieldInit>
+            for list.len > 0 {
+                var field tree.FieldInit = list.remove(0)
+                var value tree.Expr = replace(mut field.value, tree.Placeholder())
+                field.value = rewriteExpr(mut st, own value, subst)
+                out.push(field)
+            }
+            return tree.Expr.StructLit(rewrittenName, out)
+        }
+        tree.Expr.Template(parts) {
+            var list Vec<tree.Part> = parts
+            var out Vec<tree.Part>
+            for list.len > 0 {
+                var part tree.Part = list.remove(0)
+                if part.isCode {
+                    part.code = box(rewriteExpr(mut st, tree.Take(mut part.code), subst))
+                }
+                out.push(part)
+            }
+            return tree.Expr.Template(out)
+        }
+        tree.Expr.Number(text) {
+            return tree.Expr.Number(text)
+        }
+        tree.Expr.Float(text) {
+            return tree.Expr.Float(text)
+        }
+        tree.Expr.Bool(value) {
+            return tree.Expr.Bool(value)
+        }
+        tree.Expr.Str(text) {
+            return tree.Expr.Str(text)
+        }
+    }
+}
+
+func identName(e tree.Expr) -> Instantiated {
+    match e {
+        tree.Expr.Ident(name) {
+            return Instantiated{ok: true, mangled: clone(name)}
+        }
+        else {
+        }
+    }
+    return Instantiated{ok: false, mangled: ""}
+}
+
+func instantiateCallArgs(st mut Mono, tmpl own tree.Function, callArgs mut Vec<tree.Expr>) -> Instantiated {
+    var template tree.Function = tmpl
+    var comptimeIndices Vec<int>
+    var args Vec<GenericArg>
+    var idx int = 0
+    for idx < template.params.len {
+        if template.params[idx].isComptime {
+            comptimeIndices.push(idx)
+            var what string = "argument $(idx) of '" ++ template.name ++ "'"
+            if template.params[idx].type == "type" {
+                var ident Instantiated = identName(callArgs[idx])
+                if !ident.ok {
+                    addError(mut st, what ++ " must be a type name")
+                    return Instantiated{ok: false, mangled: ""}
+                }
+                args.push(GenericArg{isType: true, typeName: canonicalTypeName(ident.mangled), value: consteval.Void()})
+            } else {
+                var ev consteval.Evaluator = consteval.New(st.os, st.arch)
+                var value consteval.Maybe = consteval.Eval(mut ev, st.functions, callArgs[idx])
+                if !value.ok {
+                    addError(mut st, what ++ " must be a compile-time constant: " ++ ev.error)
+                    return Instantiated{ok: false, mangled: ""}
+                }
+                args.push(GenericArg{isType: false, typeName: "", value: consteval.Copy(value.value)})
+            }
+        }
+        idx += 1
+    }
+    var mangled string = instantiateFunction(mut st, own template, args)
+    var k int = comptimeIndices.len - 1
+    for k >= 0 {
+        var removed tree.Expr = callArgs.remove(comptimeIndices[k])
+        k -= 1
+    }
+    return Instantiated{ok: true, mangled: mangled}
+}
+
+func instantiateFunction(st mut Mono, tmpl own tree.Function, args Vec<GenericArg>) -> string {
+    var template tree.Function = tmpl
+    var name string = clone(template.name)
+    var keys Vec<string>
+    var i int = 0
+    for i < args.len {
+        keys.push(argKey(args[i]))
+        i += 1
+    }
+    var mangled string = mangle(name, keys)
+    var registryKey string = clone(mangled)
+    if template.hasReceiver {
+        registryKey = template.receiver.type ++ "." ++ mangled
+    }
+    if st.registeredFns.has(registryKey) {
+        return mangled
+    }
+    if st.inProgressFns.has(registryKey) {
+        addError(mut st, "recursive generic instantiation of '" ++ name ++ "'")
+        return mangled
+    }
+
+    var comptimeCount int = 0
+    i = 0
+    for i < template.params.len {
+        if template.params[i].isComptime {
+            comptimeCount += 1
+        }
+        i += 1
+    }
+    if comptimeCount != args.len {
+        addError(mut st, "'" ++ name ++ "' expects $(comptimeCount) compile-time argument(s), got $(args.len)")
+        return mangled
+    }
+
+    var subst Subst = Subst{active: true}
+    var values Map<string, Entry> = scopeFor(mut st, template.module)
+    var a int = 0
+    i = 0
+    for i < template.params.len {
+        if template.params[i].isComptime {
+            if args[a].isType {
+                subst.types[clone(template.params[i].name)] = clone(args[a].typeName)
+            } else {
+                values[clone(template.params[i].name)] =
+                    Entry{present: true, constant: Constant{value: consteval.Copy(args[a].value), type: ""}}
+            }
+            a += 1
+        }
+        i += 1
+    }
+
+    st.inProgressFns[clone(registryKey)] = true
+    var savedPos Pos = copyPos(st.pos)
+    st.pos = Pos{location: clone(name), line: template.line, column: template.column, file: clone(template.file)}
+
+    var concrete tree.Function
+    concrete.name = clone(mangled)
+    concrete.hasReceiver = template.hasReceiver
+    concrete.receiver = copyParam(template.receiver)
+    concrete.exported = template.exported
+    concrete.module = clone(template.module)
+    concrete.file = clone(template.file)
+    concrete.unsafe = template.unsafe
+    concrete.line = template.line
+    concrete.column = template.column
+    i = 0
+    for i < template.params.len {
+        if !template.params[i].isComptime {
+            var type string = rewriteTypeString(mut st, template.params[i].type, subst)
+            concrete.params.push(tree.Param{name: clone(template.params[i].name), type: type, isComptime: false,
+                                            line: template.params[i].line, column: template.params[i].column,
+                                            mode: template.params[i].mode})
+        }
+        i += 1
+    }
+    concrete.returnType = rewriteTypeString(mut st, template.returnType, subst)
+    var body Vec<tree.Stmt> = replace(mut template.body, emptyStmts())
+    var scopes Vec<Map<string, Entry>>
+    scopes.push(values)
+    var inner Map<string, Entry>
+    scopes.push(inner)
+    var callerScopes Vec<Map<string, Entry>> = replace(mut st.scopes, scopes)
+    if concrete.hasReceiver {
+        shadow(mut st, concrete.receiver.name)
+    }
+    i = 0
+    for i < concrete.params.len {
+        shadow(mut st, concrete.params[i].name)
+        i += 1
+    }
+    concrete.body = rewriteStmts(mut st, own body, subst)
+    st.scopes = callerScopes
+    st.pos = savedPos
+
+    st.inProgressFns.remove(registryKey)
+    st.registeredFns[clone(registryKey)] = true
+    addOrigin(mut st, 1, mangled, name, keys)
+    st.newFunctions.push(concrete)
+    return mangled
+}
+
+func rewriteFunction(st mut Mono, function own tree.Function, visible own Map<string, Entry>) -> tree.Function {
+    var f tree.Function = function
+    st.pos = Pos{location: clone(f.name), line: f.line, column: f.column, file: clone(f.file)}
+    if f.hasReceiver {
+        var receiverType string = rewriteTypeString(mut st, f.receiver.type, noSubst())
+        f.receiver.type = receiverType
+    }
+    var i int = 0
+    for i < f.params.len {
+        var type string = rewriteTypeString(mut st, f.params[i].type, noSubst())
+        f.params[i].type = type
+        i += 1
+    }
+    var returnType string = rewriteTypeString(mut st, f.returnType, noSubst())
+    f.returnType = returnType
+    var scopes Vec<Map<string, Entry>>
+    scopes.push(visible)
+    var inner Map<string, Entry>
+    scopes.push(inner)
+    st.scopes = scopes
+    if f.hasReceiver {
+        shadow(mut st, f.receiver.name)
+    }
+    i = 0
+    for i < f.params.len {
+        shadow(mut st, f.params[i].name)
+        i += 1
+    }
+    var body Vec<tree.Stmt> = replace(mut f.body, emptyStmts())
+    f.body = rewriteStmts(mut st, own body, noSubst())
+    return f
+}
+
+func declareConstants(st mut Mono, decls own Vec<tree.ConstDecl>, module string, where string) -> Vec<tree.ConstDecl> {
+    var list Vec<tree.ConstDecl> = decls
+    var out Vec<tree.ConstDecl>
+    for list.len > 0 {
+        var decl tree.ConstDecl = list.remove(0)
+        var scopes Vec<Map<string, Entry>>
+        scopes.push(scopeFor(mut st, module))
+        st.scopes = scopes
+        st.pos = Pos{location: clone(where), line: decl.line, column: decl.column, file: clone(decl.file)}
+        var exists bool = st.globals.has(decl.name)
+        if string.len(module) != 0 {
+            exists = st.moduleConsts[module].has(decl.name)
+        }
+        if exists {
+            addError(mut st, "constant '" ++ decl.name ++ "' declared more than once")
+        }
+        var constant Entry = evaluateConstant(mut decl, mut st)
+        if string.len(module) == 0 {
+            st.globals[clone(decl.name)] = constant
+        } else {
+            st.moduleConsts[module][clone(decl.name)] = constant
+        }
+        out.push(decl)
+    }
+    return out
+}
+
+func isGeneric(f tree.Function) -> bool {
+    var i int = 0
+    for i < f.params.len {
+        if f.params[i].isComptime {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+func takeOutput(st mut Mono) -> string {
+    var structs Vec<string>
+    for st.newStructs.len > 0 {
+        structs.push(tree.WriteStruct(st.newStructs.remove(0)))
+    }
+    var functions Vec<string>
+    for st.newFunctions.len > 0 {
+        functions.push(tree.WriteFunction(st.newFunctions.remove(0)))
+    }
+    var errors Vec<string> = replace(mut st.errors, emptyTexts())
+    var origins Vec<string> = replace(mut st.origins, emptyTexts())
+    return tree.WriteList(errors) ++ tree.WriteList(structs) ++ tree.WriteList(functions) ++ tree.WriteList(origins)
+}
+
+func emptyTexts() -> Vec<string> {
+    var texts Vec<string>
+    return texts
+}
+
+func writeTemplates(templates Map<string, tree.Function>) -> string {
+    var names Vec<string> = templates.keys()
+    var pieces Vec<string>
+    var i int = 0
+    for i < names.len {
+        pieces.push(tree.WriteText(names[i]) ++ tree.WriteFunction(templates[names[i]]))
+        i += 1
+    }
+    return tree.WriteList(pieces)
+}
+
+func run(st mut Mono, source own tree.Program) -> string {
+    var program tree.Program = source
+    st.functions = replace(mut program.functions, emptyFunctions())
+
+    var modules Vec<tree.Module> = replace(mut program.modules, emptyModules())
+    var i int = 0
+    for i < modules.len {
+        var name string = clone(modules[i].name)
+        var fresh Map<string, Entry>
+        if !st.moduleConsts.has(name) {
+            st.moduleConsts[clone(name)] = fresh
+        }
+        var consts Vec<tree.ConstDecl> = replace(mut modules[i].consts, emptyConsts())
+        modules[i].consts = declareConstants(mut st, own consts, name, name)
+        var k int = 0
+        for k < modules[i].consts.len {
+            if modules[i].consts[k].exported {
+                if !st.moduleExports.has(name) {
+                    var exports Map<string, Entry>
+                    st.moduleExports[clone(name)] = exports
+                }
+                var entry Entry = copyEntry(st.moduleConsts[name][modules[i].consts[k].name])
+                st.moduleExports[name][clone(modules[i].consts[k].name)] = entry
+            }
+            k += 1
+        }
+        i += 1
+    }
+    program.modules = modules
+    var globals Vec<tree.ConstDecl> = replace(mut program.consts, emptyConsts())
+    program.consts = declareConstants(mut st, own globals, "", "global")
+    st.scopes = emptyScopes()
+
+    var structs Vec<tree.StructDecl> = replace(mut program.structs, emptyStructs())
+    var concrete Vec<tree.StructDecl>
+    for structs.len > 0 {
+        var decl tree.StructDecl = structs.remove(0)
+        if decl.typeParams.len > 0 {
+            var key string = clone(decl.name)
+            st.templates[key] = decl
+        } else {
+            concrete.push(decl)
+        }
+    }
+    i = 0
+    for i < concrete.len {
+        var scopes Vec<Map<string, Entry>>
+        scopes.push(scopeFor(mut st, concrete[i].module))
+        st.scopes = scopes
+        var k int = 0
+        for k < concrete[i].fields.len {
+            st.pos = Pos{location: clone(concrete[i].name), line: concrete[i].fields[k].line,
+                         column: concrete[i].fields[k].column, file: clone(concrete[i].file)}
+            var type string = rewriteTypeString(mut st, concrete[i].fields[k].type, noSubst())
+            concrete[i].fields[k].type = type
+            k += 1
+        }
+        i += 1
+    }
+    program.structs = concrete
+    st.scopes = emptyScopes()
+
+    var all Vec<tree.Function> = replace(mut st.functions, emptyFunctions())
+    for all.len > 0 {
+        var f tree.Function = all.remove(0)
+        var generic bool = isGeneric(f)
+        if generic && f.hasReceiver {
+            st.pos = Pos{location: clone(f.name), line: f.line, column: f.column, file: clone(f.file)}
+            var receiverType string = rewriteTypeString(mut st, f.receiver.type, noSubst())
+            f.receiver.type = receiverType
+            var key string = f.receiver.type ++ "." ++ f.name
+            st.methodTemplates[key] = f
+        } else if generic {
+            var key string = clone(f.name)
+            st.functionTemplates[key] = f
+        } else {
+            st.functions.push(f)
+        }
+    }
+
+    i = 0
+    for i < st.functions.len {
+        var f tree.Function = tree.CopyFunction(st.functions[i])
+        var visible Map<string, Entry> = scopeFor(mut st, f.module)
+        var rewritten tree.Function = rewriteFunction(mut st, own f, own visible)
+        st.functions[i] = rewritten
+        i += 1
+    }
+
+    for st.newStructs.len > 0 {
+        program.structs.push(st.newStructs.remove(0))
+    }
+    for st.newFunctions.len > 0 {
+        st.functions.push(st.newFunctions.remove(0))
+    }
+    var errors Vec<string> = replace(mut st.errors, emptyTexts())
+    var origins Vec<string> = replace(mut st.origins, emptyTexts())
+
+    program.functions = replace(mut st.functions, emptyFunctions())
+    var text string = tree.WriteList(errors) ++ tree.WriteProgram(program) ++ writeTemplates(st.functionTemplates) ++
+                      writeTemplates(st.methodTemplates) ++ tree.WriteList(origins)
+    st.functions = replace(mut program.functions, emptyFunctions())
+    return text
+}
+
+func emptyModules() -> Vec<tree.Module> {
+    var modules Vec<tree.Module>
+    return modules
+}
+
+func emptyConsts() -> Vec<tree.ConstDecl> {
+    var consts Vec<tree.ConstDecl>
+    return consts
+}
+
+func emptyStructs() -> Vec<tree.StructDecl> {
+    var structs Vec<tree.StructDecl>
+    return structs
+}
+
+func instantiate(st mut Mono, request string) -> string {
+    var reader tree.Reader = tree.Reader{text: clone(request), pos: 0}
+    var isMethod bool = tree.ReadBool(mut reader)
+    var key string = tree.ReadText(mut reader)
+    var explicit bool = tree.ReadBool(mut reader)
+    var tmpl tree.Function
+    if isMethod {
+        tmpl = tree.CopyFunction(st.methodTemplates[key])
+    } else {
+        tmpl = tree.CopyFunction(st.functionTemplates[key])
+    }
+    var count int = tree.ReadInt(mut reader)
+    if !explicit {
+        var args Vec<GenericArg>
+        var i int = 0
+        for i < count {
+            args.push(GenericArg{isType: true, typeName: canonicalTypeName(tree.ReadText(mut reader)),
+                                 value: consteval.Void()})
+            i += 1
+        }
+        var mangled string = instantiateFunction(mut st, own tmpl, args)
+        return tree.WriteText(mangled) ++ tree.WriteBool(false) ++ takeOutput(mut st)
+    }
+    var callArgs Vec<tree.Expr>
+    var i int = 0
+    for i < count {
+        if tree.ReadBool(mut reader) {
+            callArgs.push(tree.ReadExpr(mut reader))
+        } else {
+            callArgs.push(tree.Placeholder())
+        }
+        i += 1
+    }
+    var result Instantiated = instantiateCallArgs(mut st, own tmpl, mut callArgs)
+    return tree.WriteText(result.mangled) ++ tree.WriteBool(result.ok) ++ takeOutput(mut st)
+}
+
+pub fn MonoNew(os string, arch string) -> Box<Mono> {
+    var st Mono
+    st.os = clone(os)
+    st.arch = clone(arch)
+    return box(st)
+}
+
+pub fn MonoRun(state mut Box<Mono>, program string) -> string {
+    var reader tree.Reader = tree.Reader{text: clone(program), pos: 0}
+    return run(mut state.value, tree.ReadProgram(mut reader))
+}
+
+pub fn MonoInstantiate(state mut Box<Mono>, request string) -> string {
+    return instantiate(mut state.value, request)
+}
+
+pub fn MonoFree(state own Box<Mono>) {
+}

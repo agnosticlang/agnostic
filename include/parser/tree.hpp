@@ -22,6 +22,8 @@ public:
     bool flag();
     std::string text();
     ast::Program program();
+    ast::Function function();
+    ast::StructDecl structDecl();
 
 private:
     template <typename Item>
@@ -41,8 +43,6 @@ private:
     ast::Import import();
     std::string name();
     size_t size();
-    ast::Function function();
-    ast::StructDecl structDecl();
     ast::EnumDecl enumDecl();
     ast::Module module();
 
@@ -52,6 +52,7 @@ private:
 
 void writeInt(std::string& out, int64_t value);
 void writeText(std::string& out, const std::string& text);
+void writeExpr(std::string& out, const ast::Expression& e);
 void writeProgram(std::string& out, const ast::Program& program);
 
 } // namespace agn::parser::tree

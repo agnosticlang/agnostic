@@ -937,3 +937,30 @@ pub fn WriteProgram(program Program) -> string {
     return WriteText(program.packageName) ++ WriteList(imports) ++ WriteList(functions) ++ WriteList(structs) ++
            WriteList(enums) ++ wConsts(program.consts) ++ WriteList(modules)
 }
+
+pub fn ReadExpr(r mut Reader) -> Expr {
+    return readExpr(mut r)
+}
+
+pub fn WriteFunction(f Function) -> string {
+    return wFunction(f)
+}
+
+pub fn WriteStruct(decl StructDecl) -> string {
+    return wStruct(decl)
+}
+
+pub fn CopyExpr(e Expr) -> Expr {
+    var r Reader = Reader{text: WriteExpr(e), pos: 0}
+    return readExpr(mut r)
+}
+
+pub fn CopyFunction(f Function) -> Function {
+    var r Reader = Reader{text: wFunction(f), pos: 0}
+    return readFunction(mut r)
+}
+
+pub fn CopyStruct(decl StructDecl) -> StructDecl {
+    var r Reader = Reader{text: wStruct(decl), pos: 0}
+    return readStruct(mut r)
+}
